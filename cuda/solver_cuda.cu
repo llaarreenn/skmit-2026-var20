@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #include <mpi.h>
@@ -140,6 +141,16 @@ void build_system(const Grid& g, const Block& b,
     }
 }
 
+double diagonal(const Grid& g, double q) {
+    return 2 * g.cx + 2 * g.cy + q;
+}
+
+double A_at_node(const Grid& g, double q, const Field& u, int k, int width) {
+    return diagonal(g, q) * u[k]
+           - g.cx * (u[k - 1] + u[k + 1])
+           - g.cy * (u[k - width] + u[k + width]);
+}
+
 void check_cuda(cudaError_t error, const char* operation) {
     if (error == cudaSuccess) return;
     int rank;
@@ -190,13 +201,124 @@ void check_copy(const double* device, const Field& expected, const char* name, i
     }
 }
 
+__global__ void apply_A(int nx, int ny, double cx, double cy,
+                        const double* q, const double* p, double* ap) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x + 1;
+    const int j = blockIdx.y * blockDim.y + threadIdx.y + 1;
+    if (i > nx || j > ny) return;
+
+    const int width = nx + 2;
+    const int k = j * width + i;
+    ap[k] = (2 * cx + 2 * cy + q[k]) * p[k]
+            - cx * (p[k - 1] + p[k + 1])
+            - cy * (p[k - width] + p[k + width]);
+}
+
+__global__ void precondition(int nx, int ny, double cx, double cy,
+                             const double* q, const double* r, double* z) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x + 1;
+    const int j = blockIdx.y * blockDim.y + threadIdx.y + 1;
+    if (i > nx || j > ny) return;
+
+    const int k = j * (nx + 2) + i;
+    z[k] = r[k] / (2 * cx + 2 * cy + q[k]);
+}
+
+void compare_stencil(const Grid& g, const Block& b, const Field& q,
+                     const Field& p, const Field& r, const Field& ap, const Field& z, int rank) {
+    double max_ap = 0, max_z = 0, scaled_ap = 0, scaled_z = 0;
+    for (int j = 0; j <= b.ny + 1; ++j) {
+        for (int i = 0; i <= b.nx + 1; ++i) {
+            const int k = j * b.width + i;
+            if (i == 0 || i == b.nx + 1 || j == 0 || j == b.ny + 1) {
+                if (ap[k] != 0 || z[k] != 0) {
+                    std::fprintf(stderr, "rank=%d output frame changed at k=%d\n", rank, k);
+                    MPI_Abort(MPI_COMM_WORLD, 4);
+                }
+                continue;
+            }
+
+            const double ap_cpu = A_at_node(g, q[k], p, k, b.width);
+            const double z_cpu = r[k] / diagonal(g, q[k]);
+            const double err_ap = std::abs(ap[k] - ap_cpu);
+            const double err_z = std::abs(z[k] - z_cpu);
+            // В Ap близкие по величине слагаемые могут почти сократиться.
+            const double scale = diagonal(g, q[k]) * std::abs(p[k])
+                + g.cx * (std::abs(p[k - 1]) + std::abs(p[k + 1]))
+                + g.cy * (std::abs(p[k - b.width]) + std::abs(p[k + b.width]));
+            const double rel_ap = err_ap / scale;
+            const double rel_z = err_z / std::abs(z_cpu);
+            if (!std::isfinite(rel_ap) || !std::isfinite(rel_z)) {
+                std::fprintf(stderr, "rank=%d non-finite result at (%d,%d)\n",
+                             rank, b.x_offset + i, b.y_offset + j);
+                MPI_Abort(MPI_COMM_WORLD, 4);
+            }
+            max_ap = std::max(max_ap, err_ap);
+            max_z = std::max(max_z, err_z);
+            scaled_ap = std::max(scaled_ap, rel_ap);
+            scaled_z = std::max(scaled_z, rel_z);
+        }
+    }
+    const double tolerance = 16 * std::numeric_limits<double>::epsilon();
+    std::printf("rank=%d checked=%d Ap_abs=%.6e Ap_scaled=%.6e z_abs=%.6e z_scaled=%.6e\n",
+                rank, b.nx * b.ny, max_ap, scaled_ap, max_z, scaled_z);
+    if (scaled_ap > tolerance || scaled_z > tolerance) {
+        std::fprintf(stderr, "rank=%d scaled error exceeds %.6e\n", rank, tolerance);
+        MPI_Abort(MPI_COMM_WORLD, 4);
+    }
+}
+
+void check_stencil(const Grid& g, const Block& b, const Field& q, const double* d_q, int rank) {
+    Field p(b.node_count), r(b.node_count), ap(b.node_count), z(b.node_count);
+    for (int lj = 0; lj <= b.ny + 1; ++lj) {
+        for (int li = 0; li <= b.nx + 1; ++li) {
+            const int i = b.x_offset + li, j = b.y_offset + lj;
+            if (i == 0 || i == g.M || j == 0 || j == g.N) continue;
+            const int k = lj * b.width + li;
+            // В теневых узлах задаём p по глобальным индексам без обменов MPI.
+            p[k] = 2.0 + std::sin(i) + 0.5 * std::cos(2.0 * j);
+            if (li == 0 || li == b.nx + 1 || lj == 0 || lj == b.ny + 1) continue;
+            r[k] = 2.0 + std::cos(2.0 * i - j);
+            // Пропущенный ядром узел останется NaN.
+            ap[k] = z[k] = std::numeric_limits<double>::quiet_NaN();
+        }
+    }
+
+    const size_t bytes = b.node_count * sizeof(double);
+    double *d_p, *d_r, *d_ap, *d_z;
+    check_cuda(cudaMalloc((void**)&d_p, bytes), "cudaMalloc p");
+    check_cuda(cudaMalloc((void**)&d_r, bytes), "cudaMalloc r");
+    check_cuda(cudaMalloc((void**)&d_ap, bytes), "cudaMalloc Ap");
+    check_cuda(cudaMalloc((void**)&d_z, bytes), "cudaMalloc z");
+    check_cuda(cudaMemcpy(d_p, p.data(), bytes, cudaMemcpyHostToDevice), "cudaMemcpy p");
+    check_cuda(cudaMemcpy(d_r, r.data(), bytes, cudaMemcpyHostToDevice), "cudaMemcpy r");
+    check_cuda(cudaMemcpy(d_ap, ap.data(), bytes, cudaMemcpyHostToDevice), "init Ap");
+    check_cuda(cudaMemcpy(d_z, z.data(), bytes, cudaMemcpyHostToDevice), "init z");
+
+    const dim3 threads(32, 8);
+    const dim3 blocks((b.nx + threads.x - 1) / threads.x, (b.ny + threads.y - 1) / threads.y);
+    apply_A<<<blocks, threads>>>(b.nx, b.ny, g.cx, g.cy, d_q, d_p, d_ap);
+    check_cuda(cudaGetLastError(), "apply_A");
+    check_cuda(cudaMemcpy(ap.data(), d_ap, bytes, cudaMemcpyDeviceToHost), "read Ap");
+    precondition<<<blocks, threads>>>(b.nx, b.ny, g.cx, g.cy, d_q, d_r, d_z);
+    check_cuda(cudaGetLastError(), "precondition");
+    check_cuda(cudaMemcpy(z.data(), d_z, bytes, cudaMemcpyDeviceToHost), "read z");
+
+    check_cuda(cudaFree(d_z), "cudaFree z");
+    check_cuda(cudaFree(d_ap), "cudaFree Ap");
+    check_cuda(cudaFree(d_r), "cudaFree r");
+    check_cuda(cudaFree(d_p), "cudaFree p");
+    compare_stencil(g, b, q, p, r, ap, z, rank);
+}
+
 int main(int argc, char** argv) {
     MPI_Init(&argc, &argv);
     int rank, processes;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &processes);
-    if (argc != 3) {
-        if (rank == 0) std::fprintf(stderr, "Usage: solver_cuda M N\n");
+    const bool stencil = argc == 4 && std::strcmp(argv[3], "--stencil") == 0;
+    if (argc != 3 && !stencil) {
+        if (rank == 0) std::fprintf(stderr, "Usage: solver_cuda M N [--stencil]\n");
         MPI_Finalize();
         return 1;
     }
@@ -227,10 +349,11 @@ int main(int argc, char** argv) {
 
     check_cuda(cudaFree(d_w), "cudaFree w");
     check_cuda(cudaFree(d_rhs), "cudaFree rhs");
+    if (stencil) check_stencil(g, b, q, d_q, rank);
     check_cuda(cudaFree(d_q), "cudaFree q");
     MPI_Barrier(b.comm);
     if (rank == 0)
-        std::printf("INIT PASS M=%d N=%d processes=%d\n", g.M, g.N, processes);
+        std::printf("%s PASS M=%d N=%d processes=%d\n", stencil ? "STENCIL" : "INIT", g.M, g.N, processes);
     MPI_Comm_free(&b.comm);
     MPI_Finalize();
     return 0;
