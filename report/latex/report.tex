@@ -1,0 +1,72 @@
+\documentclass[a4paper,11pt]{article}
+\usepackage{fontspec}
+\setmainfont{DejaVuSerif}[Path=fonts/,Extension=.ttf,BoldFont=DejaVuSerif-Bold,ItalicFont=DejaVuSerif-Italic,BoldItalicFont=DejaVuSerif-BoldItalic]
+\setsansfont{DejaVuSans}[Path=fonts/,Extension=.ttf,BoldFont=DejaVuSans-Bold]
+\setmonofont{DejaVuSansMono}[Path=fonts/,Extension=.ttf,Scale=.82]
+\usepackage{babel}
+\babelprovide[main,import]{russian}
+\renewcommand{\figurename}{Рисунок}
+\renewcommand{\tablename}{Таблица}
+\usepackage{amsmath,amssymb,geometry,booktabs,array,graphicx,float}
+\geometry{left=20mm,right=19mm,top=18mm,bottom=19mm,headheight=14pt}
+\usepackage[unicode,hidelinks]{hyperref}
+\hypersetup{pdfauthor={Ларионов Никита Сергеевич},pdftitle={Задача Дирихле. Вариант 20. Seq, OpenMP, MPI и MPI+OpenMP}}
+\setlength{\parindent}{1.1em}
+\setlength{\parskip}{.24em}
+\setlength{\emergencystretch}{2.5em}
+\makeatletter
+\def\ps@course{\def\@oddhead{\vbox{\hbox to \textwidth{\footnotesize СКМиТ · Задание № 1\hfill Ларионов Н. С. · Вариант 20}\vskip3pt\hrule height .35pt}}\let\@evenhead\@oddhead\def\@oddfoot{\hfil\footnotesize\thepage\hfil}\let\@evenfoot\@oddfoot}
+\long\def\@makecaption#1#2{\vskip5pt\begingroup\small\setbox\@tempboxa\hbox{\textbf{#1.} #2}\ifdim\wd\@tempboxa>\hsize\noindent\textbf{#1.} #2\par\else\hbox to\hsize{\hfil\box\@tempboxa\hfil}\fi\endgroup\vskip4pt}
+\makeatother
+\pagestyle{course}
+\newcommand{\scal}[2]{\left(#1,#2\right)_h}
+\newcommand{\norm}[1]{\left\lVert#1\right\rVert_E}
+\newcommand{\ts}{T_{\mathrm{seq}}}
+\newcommand{\hxy}{h_xh_y}
+\newcommand{\eps}{\varepsilon}
+\newcommand{\vzero}{v_0}
+\setlength{\intextsep}{9pt plus 1pt minus 1pt}
+\renewcommand{\arraystretch}{1.1}
+\raggedbottom
+\begin{document}
+\renewcommand{\figurename}{Рисунок}
+\renewcommand{\tablename}{Таблица}
+\begin{center}
+{\sffamily\small МОСКОВСКИЙ ГОСУДАРСТВЕННЫЙ УНИВЕРСИТЕТ ИМЕНИ М.\,В.~ЛОМОНОСОВА}\\[3pt]
+{\sffamily Факультет вычислительной математики и кибернетики}\\[9pt]
+{\bfseries\Large Решение задачи Дирихле\\[3pt] методом фиктивных областей}\\[7pt]
+{\sffamily\large Seq, OpenMP, MPI и MPI+OpenMP}\\[8pt]
+\textbf{Ларионов Никита Сергеевич}, группа 614, вариант 20\\[3pt]
+Задание №\,1 по курсу\\
+«Суперкомпьютерное моделирование и технологии»\\[3pt]
+Декабрь 2026 г.
+\end{center}
+
+\medskip
+\noindent Задача решена методом сопряжённых градиентов на нескольких сетках. Для каждой сетки сравниваются результаты вычислений и время решения на IBM Polus. В OpenMP нити обрабатывают общие массивы, в MPI каждый процесс хранит свой участок сетки. Гибридная программа сочетает оба способа разбиения работы. За основу для сравнения принята последовательная программа (Seq).
+
+\renewcommand{\contentsname}{Содержание}
+\setcounter{tocdepth}{2}
+\begingroup
+\small
+\setlength{\parskip}{0pt}
+\tableofcontents
+\endgroup
+\clearpage
+
+\input{method}
+\input{seq}
+\input{openmp}
+\input{mpi}
+\input{hybrid}
+% \input{cuda}
+\input{comparison}
+
+\renewcommand{\refname}{Список литературы}
+\begin{thebibliography}{9}
+\addcontentsline{toc}{section}{\refname}
+\bibitem{mokin} А.\,Ю.~Мокин. Задание по курсу «Суперкомпьютерное моделирование и технологии». Сентябрь 2026 г. Разделы 2--6, вариант 20. Требования и таблицы на с.~7--9.
+\bibitem{openmp} Н.\,Н.~Попова. Технология OpenMP. Лекции по курсу «Суперкомпьютерное моделирование и технологии», 17 и 24 сентября 2026 г.
+\bibitem{mpi} Н.\,Н.~Попова. Технология параллельного программирования MPI. Лекция по курсу «Суперкомпьютерное моделирование и технологии», 1 октября 2026 г.
+\end{thebibliography}
+\end{document}
