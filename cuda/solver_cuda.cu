@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <utility>
 #include <vector>
 
 #include <mpi.h>
@@ -224,6 +225,93 @@ __global__ void precondition(int nx, int ny, double cx, double cy,
     z[k] = r[k] / (2 * cx + 2 * cy + q[k]);
 }
 
+__device__ void write_warp_sum(double value, int t, int n, double* sums) {
+    // Все 32 нити участвуют в обмене, даже если данных в варпе меньше.
+    for (int d = 16; d > 0; d /= 2)
+        value += __shfl_down_sync(0xffffffffu, value, d);
+    if (t % 32 == 0 && t < n) sums[t / 32] = value;
+}
+
+__global__ void sum_products(int nx, int n, const double* u, const double* v, double* sums) {
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    double value = 0;
+    if (t < n) {
+        // Нумеруем только собственные узлы, пропуская рамку.
+        const int i = t % nx + 1, j = t / nx + 1;
+        const int k = j * (nx + 2) + i;
+        value = u[k] * v[k];
+    }
+    write_warp_sum(value, t, n, sums);
+}
+
+__global__ void sum_partials(int n, const double* partials, double* sums) {
+    const int t = blockIdx.x * blockDim.x + threadIdx.x;
+    const double value = t < n ? partials[t] : 0.0;
+    write_warp_sum(value, t, n, sums);
+}
+
+double local_product(const Block& b, const double* u, const double* v, double* sums) {
+    const int threads = 256;
+    int n = b.nx * b.ny;
+    sum_products<<<(n + threads - 1) / threads, threads>>>(b.nx, n, u, v, sums);
+    check_cuda(cudaGetLastError(), "sum_products");
+    n = (n + 31) / 32;
+
+    // Читаем из одной половины буфера и записываем в другую.
+    double* next = sums + n;
+    while (n > 1) {
+        sum_partials<<<(n + threads - 1) / threads, threads>>>(n, sums, next);
+        check_cuda(cudaGetLastError(), "sum_partials");
+        std::swap(sums, next);
+        n = (n + 31) / 32;
+    }
+    double result;
+    check_cuda(cudaMemcpy(&result, sums, sizeof(double), cudaMemcpyDeviceToHost), "read sum");
+    return result;
+}
+
+double global_product(const Grid& g, const Block& b, double local_sum) {
+    double sum;
+    MPI_Allreduce(&local_sum, &sum, 1, MPI_DOUBLE, MPI_SUM, b.comm);
+    return g.cell_area * sum;
+}
+
+void check_product(const Grid& g, const Block& b, const char* name, const Field& u,
+                   const Field& v, double local, int rank) {
+    double cpu[2] = {};
+    for (int j = 1; j <= b.ny; ++j)
+        for (int i = 1; i <= b.nx; ++i) {
+            const int k = j * b.width + i;
+            const double term = u[k] * v[k];
+            cpu[0] += term;
+            cpu[1] += std::abs(term);
+        }
+
+    // Порядок сложения на CPU и GPU различается. Масштаб ошибки задаёт сумма модулей.
+    const double eps = std::numeric_limits<double>::epsilon();
+    const double local_error = std::abs(local - cpu[0]);
+    if (!std::isfinite(local_error) || local_error > 2 * eps * b.nx * b.ny * cpu[1]) {
+        std::fprintf(stderr, "rank=%d %s local GPU=%.17g CPU=%.17g\n", rank, name, local, cpu[0]);
+        MPI_Abort(MPI_COMM_WORLD, 5);
+    }
+
+    const double product = global_product(g, b, local);
+    double total[2];
+    MPI_Reduce(cpu, total, 2, MPI_DOUBLE, MPI_SUM, 0, b.comm);
+    if (rank == 0) {
+        const double reference = g.cell_area * total[0];
+        const double scale = g.cell_area * total[1];
+        const double error = std::abs(product - reference);
+        const double scaled = scale > 0 ? error / scale : error;
+        std::printf("%s GPU=%.17g CPU=%.17g abs=%.6e scaled=%.6e\n",
+                    name, product, reference, error, scaled);
+        if (!std::isfinite(error) || error > 2 * eps * (g.unknowns + 1) * scale) {
+            std::fprintf(stderr, "%s global product mismatch\n", name);
+            MPI_Abort(MPI_COMM_WORLD, 5);
+        }
+    }
+}
+
 void compare_stencil(const Grid& g, const Block& b, const Field& q,
                      const Field& p, const Field& r, const Field& ap, const Field& z, int rank) {
     double max_ap = 0, max_z = 0, scaled_ap = 0, scaled_z = 0;
@@ -268,7 +356,8 @@ void compare_stencil(const Grid& g, const Block& b, const Field& q,
     }
 }
 
-void check_stencil(const Grid& g, const Block& b, const Field& q, const double* d_q, int rank) {
+void check_stencil(const Grid& g, const Block& b, const Field& q, const double* d_q,
+                   int rank, bool reduce) {
     Field p(b.node_count), r(b.node_count), ap(b.node_count), z(b.node_count);
     for (int lj = 0; lj <= b.ny + 1; ++lj) {
         for (int li = 0; li <= b.nx + 1; ++li) {
@@ -304,11 +393,22 @@ void check_stencil(const Grid& g, const Block& b, const Field& q, const double* 
     check_cuda(cudaGetLastError(), "precondition");
     check_cuda(cudaMemcpy(z.data(), d_z, bytes, cudaMemcpyDeviceToHost), "read z");
 
+    compare_stencil(g, b, q, p, r, ap, z, rank);
+    if (reduce) {
+        const int partials = (b.nx * b.ny + 31) / 32;
+        double* work;
+        check_cuda(cudaMalloc((void**)&work, 2 * partials * sizeof(double)), "cudaMalloc sums");
+        check_product(g, b, "rz", r, z, local_product(b, d_r, d_z, work), rank);
+        check_product(g, b, "pAp", ap, p, local_product(b, d_ap, d_p, work), rank);
+        // У p есть ненулевые теневые узлы. В (p,p) они не должны учитываться.
+        check_product(g, b, "pp", p, p, local_product(b, d_p, d_p, work), rank);
+        check_cuda(cudaFree(work), "cudaFree sums");
+    }
+
     check_cuda(cudaFree(d_z), "cudaFree z");
     check_cuda(cudaFree(d_ap), "cudaFree Ap");
     check_cuda(cudaFree(d_r), "cudaFree r");
     check_cuda(cudaFree(d_p), "cudaFree p");
-    compare_stencil(g, b, q, p, r, ap, z, rank);
 }
 
 int main(int argc, char** argv) {
@@ -317,8 +417,9 @@ int main(int argc, char** argv) {
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &processes);
     const bool stencil = argc == 4 && std::strcmp(argv[3], "--stencil") == 0;
-    if (argc != 3 && !stencil) {
-        if (rank == 0) std::fprintf(stderr, "Usage: solver_cuda M N [--stencil]\n");
+    const bool reduce = argc == 4 && std::strcmp(argv[3], "--reduce") == 0;
+    if (argc != 3 && !stencil && !reduce) {
+        if (rank == 0) std::fprintf(stderr, "Usage: solver_cuda M N [--stencil | --reduce]\n");
         MPI_Finalize();
         return 1;
     }
@@ -349,11 +450,15 @@ int main(int argc, char** argv) {
 
     check_cuda(cudaFree(d_w), "cudaFree w");
     check_cuda(cudaFree(d_rhs), "cudaFree rhs");
-    if (stencil) check_stencil(g, b, q, d_q, rank);
+    if (stencil || reduce) check_stencil(g, b, q, d_q, rank, reduce);
     check_cuda(cudaFree(d_q), "cudaFree q");
     MPI_Barrier(b.comm);
-    if (rank == 0)
-        std::printf("%s PASS M=%d N=%d processes=%d\n", stencil ? "STENCIL" : "INIT", g.M, g.N, processes);
+    if (rank == 0) {
+        const char* mode = "INIT";
+        if (stencil) mode = "STENCIL";
+        if (reduce) mode = "REDUCE";
+        std::printf("%s PASS M=%d N=%d processes=%d\n", mode, g.M, g.N, processes);
+    }
     MPI_Comm_free(&b.comm);
     MPI_Finalize();
     return 0;
