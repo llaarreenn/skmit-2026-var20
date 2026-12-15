@@ -160,6 +160,44 @@ void check_cuda(cudaError_t error, const char* operation) {
     MPI_Abort(MPI_COMM_WORLD, 1);
 }
 
+void exchange_column(const Block& b, double* u, Field& column,
+                     int from, int to, int dest, int source) {
+    const size_t pitch = b.width * sizeof(double);
+    // В каждой строке берём один элемент, на CPU столбец лежит подряд.
+    if (dest != MPI_PROC_NULL)
+        check_cuda(cudaMemcpy2D(column.data(), sizeof(double), u + b.width + from, pitch,
+                                sizeof(double), b.ny, cudaMemcpyDeviceToHost), "read column");
+    MPI_Sendrecv_replace(column.data(), b.ny, MPI_DOUBLE, dest, 0, source, 0,
+                         b.comm, MPI_STATUS_IGNORE);
+    if (source != MPI_PROC_NULL)
+        check_cuda(cudaMemcpy2D(u + b.width + to, pitch, column.data(), sizeof(double),
+                                sizeof(double), b.ny, cudaMemcpyHostToDevice), "write column");
+}
+
+void exchange_row(const Block& b, double* u, Field& send, Field& recv,
+                  int from, int to, int dest, int source, int tag) {
+    const size_t bytes = b.nx * sizeof(double);
+    if (dest != MPI_PROC_NULL)
+        check_cuda(cudaMemcpy(send.data(), u + from * b.width + 1, bytes,
+                              cudaMemcpyDeviceToHost), "read row");
+    MPI_Sendrecv(send.data(), b.nx, MPI_DOUBLE, dest, tag,
+                 recv.data(), b.nx, MPI_DOUBLE, source, tag, b.comm, MPI_STATUS_IGNORE);
+    if (source != MPI_PROC_NULL)
+        check_cuda(cudaMemcpy(u + to * b.width + 1, recv.data(), bytes,
+                              cudaMemcpyHostToDevice), "write row");
+}
+
+void exchange_edges(const Block& b, double* u, Field& send, Field& recv) {
+    if (b.left != MPI_PROC_NULL || b.right != MPI_PROC_NULL) {
+        exchange_column(b, u, send, 1, b.nx + 1, b.left, b.right);
+        exchange_column(b, u, send, b.nx, 0, b.right, b.left);
+    }
+    if (b.bottom != MPI_PROC_NULL || b.top != MPI_PROC_NULL) {
+        exchange_row(b, u, send, recv, 1, b.ny + 1, b.bottom, b.top, 2);
+        exchange_row(b, u, send, recv, b.ny, 0, b.top, b.bottom, 3);
+    }
+}
+
 void select_gpu(int rank) {
     MPI_Comm local;
     MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, rank, MPI_INFO_NULL, &local);
@@ -356,17 +394,66 @@ void compare_stencil(const Grid& g, const Block& b, const Field& q,
     }
 }
 
+void check_halo(const Grid& g, const Block& b, Field& p, double* d_p, int rank) {
+    Field send(std::max(b.nx, b.ny)), recv(b.nx);
+    exchange_edges(b, d_p, send, recv);
+
+    // Для проверки читаем только рамку, включая внешние границы и углы.
+    const size_t pitch = b.width * sizeof(double);
+    for (int side = 0; side < 2; ++side) {
+        const int row = side * (b.ny + 1) * b.width;
+        const int col = b.width + side * (b.nx + 1);
+        check_cuda(cudaMemcpy(p.data() + row, d_p + row, pitch,
+                              cudaMemcpyDeviceToHost), "check row");
+        check_cuda(cudaMemcpy2D(p.data() + col, pitch, d_p + col, pitch,
+                                sizeof(double), b.ny, cudaMemcpyDeviceToHost), "check column");
+    }
+
+    int ghosts = 0;
+    for (int j = 0; j <= b.ny + 1; ++j) {
+        for (int i = 0; i <= b.nx + 1; ++i) {
+            const bool column = i == 0 || i == b.nx + 1;
+            const bool row = j == 0 || j == b.ny + 1;
+            if (!column && !row) continue;
+            const int x = b.x_offset + i, y = b.y_offset + j;
+            const int k = j * b.width + i;
+            const double received = p[k];
+            // Для эталонного Ap на CPU восстанавливаем рамку по глобальным индексам.
+            p[k] = 0.0;
+            if (!(column && row) && x > 0 && x < g.M && y > 0 && y < g.N) {
+                const double label = y * g.width + x;
+                p[k] = label * label;
+                ++ghosts;
+            }
+            if (received != p[k]) {
+                std::fprintf(stderr, "rank=%d halo (%d,%d) got=%.17g expected=%.17g\n",
+                             rank, x, y, received, p[k]);
+                MPI_Abort(MPI_COMM_WORLD, 6);
+            }
+        }
+    }
+    std::printf("rank=%d ghosts=%d frame=%d OK\n", rank, ghosts, 2 * (b.nx + b.ny) + 4);
+}
+
 void check_stencil(const Grid& g, const Block& b, const Field& q, const double* d_q,
-                   int rank, bool reduce) {
+                   int rank, bool reduce, bool halo) {
     Field p(b.node_count), r(b.node_count), ap(b.node_count), z(b.node_count);
     for (int lj = 0; lj <= b.ny + 1; ++lj) {
         for (int li = 0; li <= b.nx + 1; ++li) {
             const int i = b.x_offset + li, j = b.y_offset + lj;
             if (i == 0 || i == g.M || j == 0 || j == g.N) continue;
             const int k = lj * b.width + li;
-            // В теневых узлах задаём p по глобальным индексам без обменов MPI.
-            p[k] = 2.0 + std::sin(i) + 0.5 * std::cos(2.0 * j);
-            if (li == 0 || li == b.nx + 1 || lj == 0 || lj == b.ny + 1) continue;
+            const bool column = li == 0 || li == b.nx + 1;
+            const bool row = lj == 0 || lj == b.ny + 1;
+            if (halo) {
+                if (column && row) continue;  // Углы не входят в пятиточечный шаблон.
+                const double label = j * g.width + i;
+                // Из соседнего домена должно прийти положительное значение.
+                p[k] = (column || row) ? -1.0 : label * label;
+            } else {
+                p[k] = 2.0 + std::sin(i) + 0.5 * std::cos(2.0 * j);
+            }
+            if (column || row) continue;
             r[k] = 2.0 + std::cos(2.0 * i - j);
             // Пропущенный ядром узел останется NaN.
             ap[k] = z[k] = std::numeric_limits<double>::quiet_NaN();
@@ -384,6 +471,7 @@ void check_stencil(const Grid& g, const Block& b, const Field& q, const double* 
     check_cuda(cudaMemcpy(d_ap, ap.data(), bytes, cudaMemcpyHostToDevice), "init Ap");
     check_cuda(cudaMemcpy(d_z, z.data(), bytes, cudaMemcpyHostToDevice), "init z");
 
+    if (halo) check_halo(g, b, p, d_p, rank);
     const dim3 threads(32, 8);
     const dim3 blocks((b.nx + threads.x - 1) / threads.x, (b.ny + threads.y - 1) / threads.y);
     apply_A<<<blocks, threads>>>(b.nx, b.ny, g.cx, g.cy, d_q, d_p, d_ap);
@@ -418,8 +506,9 @@ int main(int argc, char** argv) {
     MPI_Comm_size(MPI_COMM_WORLD, &processes);
     const bool stencil = argc == 4 && std::strcmp(argv[3], "--stencil") == 0;
     const bool reduce = argc == 4 && std::strcmp(argv[3], "--reduce") == 0;
-    if (argc != 3 && !stencil && !reduce) {
-        if (rank == 0) std::fprintf(stderr, "Usage: solver_cuda M N [--stencil | --reduce]\n");
+    const bool halo = argc == 4 && std::strcmp(argv[3], "--halo") == 0;
+    if (argc != 3 && !stencil && !reduce && !halo) {
+        if (rank == 0) std::fprintf(stderr, "Usage: solver_cuda M N [--stencil | --reduce | --halo]\n");
         MPI_Finalize();
         return 1;
     }
@@ -450,13 +539,14 @@ int main(int argc, char** argv) {
 
     check_cuda(cudaFree(d_w), "cudaFree w");
     check_cuda(cudaFree(d_rhs), "cudaFree rhs");
-    if (stencil || reduce) check_stencil(g, b, q, d_q, rank, reduce);
+    if (stencil || reduce || halo) check_stencil(g, b, q, d_q, rank, reduce, halo);
     check_cuda(cudaFree(d_q), "cudaFree q");
     MPI_Barrier(b.comm);
     if (rank == 0) {
         const char* mode = "INIT";
         if (stencil) mode = "STENCIL";
         if (reduce) mode = "REDUCE";
+        if (halo) mode = "HALO";
         std::printf("%s PASS M=%d N=%d processes=%d\n", mode, g.M, g.N, processes);
     }
     MPI_Comm_free(&b.comm);
