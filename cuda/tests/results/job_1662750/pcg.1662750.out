@@ -1,0 +1,194 @@
+Sender: LSF System <lsfadmin@polus-c4-ib.bmc.hpc.cs.msu.ru>
+Subject: Job 1662750: <cuda_pcg> in cluster <MSUCluster> Done
+
+Job <cuda_pcg> was submitted from host <polus-ib.bmc.hpc.cs.msu.ru> by user <edu-cmc-skmodel26-614-04> in cluster <MSUCluster> at Wed Dec 16 16:18:52 2026
+Job was executed on host(s) <2*polus-c4-ib.bmc.hpc.cs.msu.ru>, in queue <short>, as user <edu-cmc-skmodel26-614-04> in cluster <MSUCluster> at Wed Dec 16 16:35:08 2026
+</home_edu/edu-cmc-skmodel26-614/edu-cmc-skmodel26-614-04> was used as the home directory.
+</home_edu/edu-cmc-skmodel26-614/edu-cmc-skmodel26-614-04/Larionov_614_var20_stage4_cuda/pcg> was used as the working directory.
+Started at Wed Dec 16 16:35:08 2026
+Terminated at Wed Dec 16 16:35:11 2026
+Results reported at Wed Dec 16 16:35:11 2026
+
+Your job looked like:
+
+------------------------------------------------------------
+# LSBATCH: User input
+#!/bin/bash
+#BSUB -q short
+#BSUB -x
+#BSUB -n 2
+#BSUB -m "polus-c2-ib.bmc.hpc.cs.msu.ru polus-c3-ib.bmc.hpc.cs.msu.ru polus-c4-ib.bmc.hpc.cs.msu.ru"
+#BSUB -R "span[hosts=1]"
+#BSUB -gpu "num=2:mode=shared"
+#BSUB -W 5
+#BSUB -J cuda_pcg
+#BSUB -o pcg.%J.out
+#BSUB -e pcg.%J.err
+set -e
+
+source /polusfs/setenv/setup.SMPI
+export OMPI_CC=gcc
+export OMPI_CXX=g++
+export OMP_NUM_THREADS=1
+
+hostname
+echo "LSB_MCPU_HOSTS=$LSB_MCPU_HOSTS"
+echo "CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES"
+ppc64_cpu --smt || true
+nvidia-smi -L
+
+program=./build/solver_cuda_sm_60
+sha256sum solver_cuda.cu Makefile run_pcg.sh "$program"
+
+echo "=== 80x80, 1 GPU ==="
+mpiexec -np 1 --bind-to core --report-bindings "$program" 80 80 --pcg
+
+echo "=== 80x80, 2 GPU, rows ==="
+mpiexec -np 2 --map-by ppr:1:socket \
+    --bind-to core --report-bindings "$program" 80 80 --pcg
+
+echo "=== 80x40, 2 GPU, columns ==="
+mpiexec -np 2 --map-by ppr:1:socket \
+    --bind-to core --report-bindings "$program" 80 40 --pcg
+
+------------------------------------------------------------
+
+Successfully completed.
+
+Resource usage summary:
+
+    CPU time :                                   1.67 sec.
+    Max Memory :                                 11 MB
+    Average Memory :                             7.67 MB
+    Total Requested Memory :                     -
+    Delta Memory :                               -
+    Max Swap :                                   -
+    Max Processes :                              4
+    Max Threads :                                6
+    Run time :                                   2 sec.
+    Turnaround time :                            979 sec.
+
+The output (if any) follows:
+
+polus-c4-ib.bmc.hpc.cs.msu.ru
+LSB_MCPU_HOSTS=polus-c4-ib.bmc.hpc.cs.msu.ru 2 
+CUDA_VISIBLE_DEVICES=0,1
+SMT=2
+GPU 0: Tesla P100-SXM2-16GB (UUID: GPU-5f859168-5304-6032-bf11-71b7536c0d4d)
+GPU 1: Tesla P100-SXM2-16GB (UUID: GPU-5bd380ed-5ef1-c013-96a0-bf31354c20e1)
+36f3d23a41ec01a0ebce1c71c7f474a2030fa400de41acb3755f5d925cbe1a6b  solver_cuda.cu
+a9a2ba961326d7c3576cf37fedf01672afbdccc739de068d5d41b28166e72b20  Makefile
+8e9517b9ecb4466b6314f9baced143bfb1d6130236adae84302d922fa82579a3  run_pcg.sh
+6dee82e2e1149738118e31fb48570e18c4b89c7fff8f8737390e2b3b5538fe29  ./build/solver_cuda_sm_60
+=== 80x80, 1 GPU ===
+rank=0 local_rank=0 visible=2 GPU=0 PCI=0002:01:00.0
+rank=0 nx=79 ny=79 nodes=6561 q,rhs,w OK
+iter=1 rho GPU=1153800.3864630605 CPU=1153800.3864630342 abs=2.630986e-08
+iter=1 beta GPU=0 CPU=0 abs=0.000000e+00
+iter=1 pAp GPU=1147152.5717244965 CPU=1147152.571724497 abs=4.656613e-10
+iter=1 alpha GPU=1.0057950571723606 CPU=1.0057950571723373 abs=2.331468e-14
+iter=1 step_norm GPU=0.83030870940709378 CPU=0.83030870940706736 abs=2.642331e-14
+iter=1 w_abs=2.331468e-14 r_abs=4.070489e-08 w_limit=1.111147e-11 r_limit=1.114200e-07
+iter=2 rho GPU=56.886982503510318 CPU=56.886982503508136 abs=2.181366e-12
+iter=2 beta GPU=4.9304007149707768e-05 CPU=4.9304007149707002e-05 abs=7.657178e-19
+iter=2 pAp GPU=41.288698936104716 CPU=41.288698936102911 abs=1.804779e-12
+iter=2 alpha GPU=1.3777857856830105 CPU=1.377785785683018 abs=7.549517e-15
+iter=2 step_norm GPU=0.09826991170375228 CPU=0.098269911703749782 abs=2.498002e-15
+iter=2 w_abs=1.187939e-14 r_abs=1.514309e-08 w_limit=2.217790e-11 r_limit=7.755677e-08
+iter=3 rho GPU=17.531289896509566 CPU=17.531289896508468 abs=1.097789e-12
+iter=3 beta GPU=0.30817753245090412 CPU=0.30817753245089663 abs=7.494005e-15
+iter=3 pAp GPU=12.618089243294385 CPU=12.618089243293921 abs=4.636291e-13
+iter=3 alpha GPU=1.3893775482548751 CPU=1.3893775482548392 abs=3.597123e-14
+iter=3 step_norm GPU=0.064826222756991403 CPU=0.064826222756990806 abs=5.967449e-16
+iter=3 w_abs=2.287059e-14 r_abs=1.157673e-08 w_limit=3.327415e-11 r_limit=7.498674e-08
+iter=4 rho GPU=8.1770832667697615 CPU=8.1770832667694524 abs=3.090861e-13
+iter=4 beta GPU=0.46642793057673398 CPU=0.46642793057674553 abs=1.154632e-14
+iter=4 pAp GPU=5.0730655030355498 CPU=5.0730655030351137 abs=4.360956e-13
+iter=4 alpha GPU=1.6118623467165707 CPU=1.6118623467166484 abs=7.771561e-14
+iter=4 step_norm GPU=0.057610528795736998 CPU=0.057610528795741786 abs=4.787837e-15
+iter=4 w_abs=1.876277e-14 r_abs=8.851430e-09 w_limit=4.437644e-11 r_limit=7.364699e-08
+iter=5 rho GPU=5.0073028263709674 CPU=5.007302826371264 abs=2.966516e-13
+iter=5 beta GPU=0.61235805763648898 CPU=0.61235805763654838 abs=5.939693e-14
+iter=5 pAp GPU=3.115364354209381 CPU=3.1153643542094112 abs=3.019807e-14
+iter=5 alpha GPU=1.6072928418806807 CPU=1.6072928418807604 abs=7.971401e-14
+iter=5 step_norm GPU=0.050066542996485587 CPU=0.050066542996489556 abs=3.969047e-15
+iter=5 w_abs=4.007905e-14 r_abs=7.157480e-09 w_limit=5.546043e-11 r_limit=7.056103e-08
+PCG PASS M=80 N=80 processes=1
+=== 80x80, 2 GPU, rows ===
+rank=0 local_rank=0 visible=2 GPU=0 PCI=0002:01:00.0
+rank=0 nx=79 ny=40 nodes=3402 q,rhs,w OK
+iter=1 rho GPU=1153800.3864630607 CPU=1153800.3864630342 abs=2.654269e-08
+iter=1 beta GPU=0 CPU=0 abs=0.000000e+00
+iter=1 pAp GPU=1147152.5717244965 CPU=1147152.571724497 abs=4.656613e-10
+iter=1 alpha GPU=1.0057950571723608 CPU=1.0057950571723373 abs=2.353673e-14
+iter=1 step_norm GPU=0.830308709407094 CPU=0.83030870940706736 abs=2.664535e-14
+iter=1 w_abs=2.353673e-14 r_abs=4.109279e-08 w_limit=1.111147e-11 r_limit=1.118076e-07
+iter=2 rho GPU=56.886982503510353 CPU=56.886982503508136 abs=2.216893e-12
+iter=2 beta GPU=4.9304007149707788e-05 CPU=4.9304007149707002e-05 abs=7.860466e-19
+iter=2 pAp GPU=41.288698936104737 CPU=41.288698936102911 abs=1.826095e-12
+iter=2 alpha GPU=1.3777857856830107 CPU=1.377785785683018 abs=7.327472e-15
+iter=2 step_norm GPU=0.098269911703752308 CPU=0.098269911703749782 abs=2.525757e-15
+iter=2 w_abs=1.221245e-14 r_abs=1.528906e-08 w_limit=2.217790e-11 r_limit=7.755554e-08
+iter=3 rho GPU=17.531289896509577 CPU=17.531289896508468 abs=1.108447e-12
+iter=3 beta GPU=0.30817753245090412 CPU=0.30817753245089663 abs=7.494005e-15
+iter=3 pAp GPU=12.618089243294394 CPU=12.618089243293921 abs=4.725109e-13
+iter=3 alpha GPU=1.3893775482548751 CPU=1.3893775482548392 abs=3.597123e-14
+iter=3 step_norm GPU=0.064826222756991403 CPU=0.064826222756990806 abs=5.967449e-16
+iter=3 w_abs=2.298162e-14 r_abs=1.168610e-08 w_limit=3.327415e-11 r_limit=7.498674e-08
+iter=4 rho GPU=8.1770832667697668 CPU=8.1770832667694524 abs=3.144152e-13
+iter=4 beta GPU=0.46642793057673398 CPU=0.46642793057674553 abs=1.154632e-14
+iter=4 pAp GPU=5.0730655030355534 CPU=5.0730655030351137 abs=4.396483e-13
+iter=4 alpha GPU=1.6118623467165707 CPU=1.6118623467166484 abs=7.771561e-14
+iter=4 step_norm GPU=0.057610528795736998 CPU=0.057610528795741786 abs=4.787837e-15
+iter=4 w_abs=1.887379e-14 r_abs=8.937377e-09 w_limit=4.437644e-11 r_limit=7.364699e-08
+iter=5 rho GPU=5.0073028263709709 CPU=5.007302826371264 abs=2.930989e-13
+iter=5 beta GPU=0.61235805763648898 CPU=0.61235805763654838 abs=5.939693e-14
+iter=5 pAp GPU=3.1153643542093836 CPU=3.1153643542094112 abs=2.753353e-14
+iter=5 alpha GPU=1.6072928418806804 CPU=1.6072928418807604 abs=7.993606e-14
+iter=5 step_norm GPU=0.05006654299648558 CPU=0.050066542996489556 abs=3.975986e-15
+iter=5 w_abs=4.019007e-14 r_abs=7.225644e-09 w_limit=5.546043e-11 r_limit=7.056133e-08
+rank=1 local_rank=1 visible=2 GPU=1 PCI=0006:01:00.0
+rank=1 nx=79 ny=39 nodes=3321 q,rhs,w OK
+PCG PASS M=80 N=80 processes=2
+=== 80x40, 2 GPU, columns ===
+rank=0 local_rank=0 visible=2 GPU=0 PCI=0002:01:00.0
+rank=0 nx=40 ny=39 nodes=1722 q,rhs,w OK
+iter=1 rho GPU=576926.16600897419 CPU=576926.16600897966 abs=5.471520e-09
+iter=1 beta GPU=0 CPU=0 abs=0.000000e+00
+iter=1 pAp GPU=574055.28921218985 CPU=574055.28921218973 abs=1.164153e-10
+iter=1 alpha GPU=1.0050010458064487 CPU=1.0050010458064584 abs=9.769963e-15
+iter=1 step_norm GPU=0.82773666619493025 CPU=0.82773666619494279 abs=1.254552e-14
+iter=1 w_abs=9.769963e-15 r_abs=8.737970e-09 w_limit=5.481986e-12 r_limit=2.638446e-08
+iter=2 rho GPU=38.355819584285548 CPU=38.355819584285996 abs=4.476419e-13
+iter=2 beta GPU=6.6483064634806181e-05 CPU=6.6483064634806317e-05 abs=1.355253e-19
+iter=2 pAp GPU=28.555234088825653 CPU=28.555234088826221 abs=5.684342e-13
+iter=2 alpha GPU=1.3432150289846547 CPU=1.3432150289846436 abs=1.110223e-14
+iter=2 step_norm GPU=0.11941166745985263 CPU=0.1194116674598508 abs=1.831868e-15
+iter=2 w_abs=3.441691e-15 r_abs=2.944034e-09 w_limit=1.095070e-11 r_limit=1.738382e-08
+iter=3 rho GPU=11.4286941153994 CPU=11.428694115399228 abs=1.723066e-13
+iter=3 beta GPU=0.29796506082434904 CPU=0.29796506082434104 abs=7.993606e-15
+iter=3 pAp GPU=7.8665439602605973 CPU=7.8665439602606213 abs=2.398082e-14
+iter=3 alpha GPU=1.45282276093971 CPU=1.4528227609396835 abs=2.642331e-14
+iter=3 step_norm GPU=0.081695112961669411 CPU=0.081695112961666955 abs=2.456368e-15
+iter=3 w_abs=1.187939e-14 r_abs=2.445844e-09 w_limit=1.798145e-11 r_limit=1.549055e-08
+iter=4 rho GPU=5.1861961457387871 CPU=5.1861961457384735 abs=3.135270e-13
+iter=4 beta GPU=0.45378729130135131 CPU=0.45378729130133072 abs=2.059464e-14
+iter=4 pAp GPU=3.0001280944381881 CPU=3.0001280944380895 abs=9.858780e-14
+iter=4 alpha GPU=1.7286582380776538 CPU=1.7286582380776061 abs=4.773959e-14
+iter=4 step_norm GPU=0.073467083309454756 CPU=0.073467083309451342 abs=3.413936e-15
+iter=4 w_abs=2.509104e-14 r_abs=2.026745e-09 w_limit=2.205444e-11 r_limit=1.792401e-08
+iter=5 rho GPU=3.0107276033283568 CPU=3.0107276033280708 abs=2.859935e-13
+iter=5 beta GPU=0.5805271375634542 CPU=0.5805271375634341 abs=2.009504e-14
+iter=5 pAp GPU=1.7709419432561009 CPU=1.7709419432559452 abs=1.556533e-13
+iter=5 alpha GPU=1.7000713178619244 CPU=1.7000713178619122 abs=1.221245e-14
+iter=5 step_norm GPU=0.060559814335073327 CPU=0.060559814335071932 abs=1.394718e-15
+iter=5 w_abs=2.675637e-14 r_abs=1.151846e-09 w_limit=2.737653e-11 r_limit=1.568524e-08
+rank=1 local_rank=1 visible=2 GPU=1 PCI=0006:01:00.0
+rank=1 nx=39 ny=39 nodes=1681 q,rhs,w OK
+PCG PASS M=80 N=40 processes=2
+
+
+PS:
+
+Read file <pcg.1662750.err> for stderr output of this job.
+
