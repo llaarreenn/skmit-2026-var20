@@ -569,11 +569,12 @@ void compare_pcg(const Grid& g, const Block& b, const PcgScalars* values,
         const double beta = it == 0 ? 0 : rho / previous_rho;
         for (int k = 0; k < g.node_count; ++k) p[k] = z[k] + beta * p[k];
 
-        double ap_p = 0;
+        double ap_p = 0, max_ap = 0;
         for (int j = 1; j < g.N; ++j)
             for (int k = j * g.width + 1; k < j * g.width + g.M; ++k) {
                 ap[k] = A_at_node(g, q[k], p, k, g.width);
                 ap_p += ap[k] * p[k];
+                max_ap = std::max(max_ap, std::abs(ap[k]));
             }
         const double pAp = g.cell_area * ap_p;
         check_positive(pAp, "CPU pAp", it);
@@ -625,10 +626,12 @@ void compare_pcg(const Grid& g, const Block& b, const PcgScalars* values,
                 local[1] = std::max(local[1], dr);
             }
         MPI_Allreduce(local, error, 2, MPI_DOUBLE, MPI_MAX, b.comm);
+        // В r - αAp даже малая разница в α умножается на Ap.
+        const double r_limit = tol * max_r + std::abs(s.alpha - alpha) * max_ap;
         if (rank == 0)
             std::printf("iter=%d w_abs=%.6e r_abs=%.6e w_limit=%.6e r_limit=%.6e\n",
-                        it + 1, error[0], error[1], tol * max_w, tol * max_r);
-        if (error[0] > tol * max_w || error[1] > tol * max_r) {
+                        it + 1, error[0], error[1], tol * max_w, r_limit);
+        if (error[0] > tol * max_w || error[1] > r_limit) {
             std::fprintf(stderr, "PCG iter=%d field mismatch\n", it + 1);
             MPI_Abort(MPI_COMM_WORLD, 7);
         }
