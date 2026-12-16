@@ -1,5 +1,6 @@
 // Задание 1. Ларионов Никита Сергеевич, группа 614, вариант 20. MPI + CUDA.
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +19,10 @@ using Field = std::vector<double>;
 const double x_min = -1.1, x_max = 1.1, y_min = -0.1, y_max = 1.2;
 const double x_join = 1.0 / std::sqrt(5.0);
 const double delta = 1e-9;
+
+// Каждый процесс суммирует только время внутри вызовов MPI в цикле PCG.
+double mpi_halo_seconds = 0;
+double mpi_allreduce_seconds = 0;
 
 struct Grid {
     int M, N, width, node_count, unknowns;
@@ -175,8 +180,10 @@ void exchange_column(const Block& b, double* u, Field& column,
     if (dest != MPI_PROC_NULL)
         check_cuda(cudaMemcpy2D(column.data(), sizeof(double), u + b.width + from, pitch,
                                 sizeof(double), b.ny, cudaMemcpyDeviceToHost), "read column");
+    const double start = MPI_Wtime();
     MPI_Sendrecv_replace(column.data(), b.ny, MPI_DOUBLE, dest, 0, source, 0,
                          b.comm, MPI_STATUS_IGNORE);
+    mpi_halo_seconds += MPI_Wtime() - start;
     if (source != MPI_PROC_NULL)
         check_cuda(cudaMemcpy2D(u + b.width + to, pitch, column.data(), sizeof(double),
                                 sizeof(double), b.ny, cudaMemcpyHostToDevice), "write column");
@@ -188,8 +195,10 @@ void exchange_row(const Block& b, double* u, Field& send, Field& recv,
     if (dest != MPI_PROC_NULL)
         check_cuda(cudaMemcpy(send.data(), u + from * b.width + 1, bytes,
                               cudaMemcpyDeviceToHost), "read row");
+    const double start = MPI_Wtime();
     MPI_Sendrecv(send.data(), b.nx, MPI_DOUBLE, dest, tag,
                  recv.data(), b.nx, MPI_DOUBLE, source, tag, b.comm, MPI_STATUS_IGNORE);
+    mpi_halo_seconds += MPI_Wtime() - start;
     if (source != MPI_PROC_NULL)
         check_cuda(cudaMemcpy(u + to * b.width + 1, recv.data(), bytes,
                               cudaMemcpyHostToDevice), "write row");
@@ -366,7 +375,9 @@ double global_product(const Grid& g, const Block& b, int blocks,
     check_cuda(cudaGetLastError(), "sum_products");
     double local, total;
     finish_sums((n + 31) / 32, 1, sums, &local);
+    const double start = MPI_Wtime();
     MPI_Allreduce(&local, &total, 1, MPI_DOUBLE, MPI_SUM, b.comm);
+    mpi_allreduce_seconds += MPI_Wtime() - start;
     return g.cell_area * total;
 }
 
@@ -378,7 +389,9 @@ double energy_change(const Grid& g, const Block& b, int blocks,
     check_cuda(cudaGetLastError(), "energy_terms");
     double local[2], total[2];
     finish_sums((n + 31) / 32, 2, sums, local);
+    const double start = MPI_Wtime();
     MPI_Allreduce(local, total, 2, MPI_DOUBLE, MPI_SUM, b.comm);
+    mpi_allreduce_seconds += MPI_Wtime() - start;
     norm = std::sqrt(g.cell_area * total[0]);
     return g.cell_area * total[1];
 }
@@ -534,6 +547,8 @@ void save_field(const Grid& g, const Block& b, const Field& w, int rank, int pro
 }
 
 int main(int argc, char** argv) {
+    using Clock = std::chrono::steady_clock;
+    const auto program_start = Clock::now();
     MPI_Init(&argc, &argv);
     int rank, processes;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
@@ -563,15 +578,35 @@ int main(int argc, char** argv) {
     check_cuda(cudaMemcpy(d_rhs, rhs.data(), bytes, cudaMemcpyHostToDevice), "cudaMemcpy rhs");
     check_cuda(cudaMemset(d_w, 0, bytes), "cudaMemset w");
 
+    check_cuda(cudaDeviceSynchronize(), "before solve");
+    MPI_Barrier(b.comm);
+    const double init_seconds = std::chrono::duration<double>(Clock::now() - program_start).count();
+    const double solve_start = MPI_Wtime();
     const Result result = solve(g, b, d_q, d_rhs, d_w);
+    check_cuda(cudaDeviceSynchronize(), "after solve");
+    const double solve_end = MPI_Wtime();
+
     check_cuda(cudaMemcpy(w.data(), d_w, bytes, cudaMemcpyDeviceToHost), "read solution");
     check_cuda(cudaFree(d_w), "cudaFree w");
     check_cuda(cudaFree(d_rhs), "cudaFree rhs");
     check_cuda(cudaFree(d_q), "cudaFree q");
 
     const int exit_code = report_solution(g, b, q, rhs, w, result, rank, processes);
+    const double finish_seconds = MPI_Wtime() - solve_end;
+    const double local[5] = {init_seconds, solve_end - solve_start, finish_seconds,
+                             mpi_halo_seconds, mpi_allreduce_seconds};
+    double times[5];
+    MPI_Reduce(local, times, 5, MPI_DOUBLE, MPI_MAX, 0, b.comm);
+    if (rank == 0)
+        std::printf("init_seconds=%.17g\nsolve_seconds=%.17g\nfinish_seconds=%.17g\n"
+                    "mpi_halo_seconds=%.17g\nmpi_allreduce_seconds=%.17g\n",
+                    times[0], times[1], times[2], times[3], times[4]);
+
     if (argc == 4) save_field(g, b, w, rank, processes, argv[3]);
     MPI_Comm_free(&b.comm);
     MPI_Finalize();
+    // После MPI_Finalize максимум по процессам выбирает скрипт запуска.
+    const double total = std::chrono::duration<double>(Clock::now() - program_start).count();
+    std::printf("rank_%d_total_seconds=%.17g\n", rank, total);
     return exit_code;
 }
