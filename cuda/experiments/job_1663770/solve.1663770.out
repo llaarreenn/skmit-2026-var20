@@ -1,0 +1,123 @@
+Sender: LSF System <lsfadmin@polus-c3-ib.bmc.hpc.cs.msu.ru>
+Subject: Job 1663770: <cuda_solve> in cluster <MSUCluster> Done
+
+Job <cuda_solve> was submitted from host <polus-ib.bmc.hpc.cs.msu.ru> by user <edu-cmc-skmodel26-614-04> in cluster <MSUCluster> at Wed Dec 16 22:04:17 2026
+Job was executed on host(s) <2*polus-c3-ib.bmc.hpc.cs.msu.ru>, in queue <short>, as user <edu-cmc-skmodel26-614-04> in cluster <MSUCluster> at Wed Dec 16 22:15:42 2026
+</home_edu/edu-cmc-skmodel26-614/edu-cmc-skmodel26-614-04> was used as the home directory.
+</home_edu/edu-cmc-skmodel26-614/edu-cmc-skmodel26-614-04/Larionov_614_var20_stage4_cuda/solve_clean> was used as the working directory.
+Started at Wed Dec 16 22:15:42 2026
+Terminated at Wed Dec 16 22:15:45 2026
+Results reported at Wed Dec 16 22:15:45 2026
+
+Your job looked like:
+
+------------------------------------------------------------
+# LSBATCH: User input
+#!/bin/bash
+#BSUB -q short
+#BSUB -x
+#BSUB -n 2
+#BSUB -m "polus-c2-ib.bmc.hpc.cs.msu.ru polus-c3-ib.bmc.hpc.cs.msu.ru polus-c4-ib.bmc.hpc.cs.msu.ru"
+#BSUB -R "span[hosts=1]"
+#BSUB -gpu "num=2:mode=shared"
+#BSUB -W 5
+#BSUB -J cuda_solve
+#BSUB -o solve.%J.out
+#BSUB -e solve.%J.err
+set -e
+
+source /polusfs/setenv/setup.SMPI
+export OMPI_CC=gcc
+export OMPI_CXX=g++
+export OMP_NUM_THREADS=1
+
+hostname
+echo "LSB_MCPU_HOSTS=$LSB_MCPU_HOSTS"
+echo "CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES"
+ppc64_cpu --smt || true
+nvidia-smi -L
+
+program=./build/solver_cuda_sm_60
+sha256sum solver_cuda.cu Makefile run_solve.sh "$program"
+
+echo "=== 80x80, 1 GPU ==="
+mpiexec -np 1 --bind-to core --report-bindings "$program" 80 80 80x80_p1.csv
+
+echo "=== 80x80, 2 GPU, rows ==="
+mpiexec -np 2 --map-by ppr:1:socket \
+    --bind-to core --report-bindings "$program" 80 80 80x80_p2.csv
+
+echo "=== 80x40, 2 GPU, columns ==="
+mpiexec -np 2 --map-by ppr:1:socket \
+    --bind-to core --report-bindings "$program" 80 40 80x40_p2.csv
+
+------------------------------------------------------------
+
+Successfully completed.
+
+Resource usage summary:
+
+    CPU time :                                   2.20 sec.
+    Max Memory :                                 8 MB
+    Average Memory :                             5.67 MB
+    Total Requested Memory :                     -
+    Delta Memory :                               -
+    Max Swap :                                   -
+    Max Processes :                              4
+    Max Threads :                                5
+    Run time :                                   3 sec.
+    Turnaround time :                            688 sec.
+
+The output (if any) follows:
+
+polus-c3-ib.bmc.hpc.cs.msu.ru
+LSB_MCPU_HOSTS=polus-c3-ib.bmc.hpc.cs.msu.ru 2 
+CUDA_VISIBLE_DEVICES=0,1
+SMT=4
+GPU 0: Tesla P100-SXM2-16GB (UUID: GPU-31d78717-f9b6-8a02-4c7f-28e8175691bb)
+GPU 1: Tesla P100-SXM2-16GB (UUID: GPU-415668ff-d37d-a2c2-4628-d6e2763a1ffc)
+3087e1f5dd17df87e67ea3df8c4da3c6578c3744718b991832d8eb503b1750d7  solver_cuda.cu
+a9a2ba961326d7c3576cf37fedf01672afbdccc739de068d5d41b28166e72b20  Makefile
+69ecf8e51b1c3660311c6429f469d0a56028af62e4e6cebe35fdc7f89ea7fa23  run_solve.sh
+0108abd041fb597c104d418a35d0402b6dc9e28cb5e5f3f22e241604359ee3df  ./build/solver_cuda_sm_60
+=== 80x80, 1 GPU ===
+rank=0 local_rank=0 visible=2 GPU=0 PCI=0002:01:00.0
+M=80
+N=80
+processes=1
+status=converged_step
+iterations=220
+restarts=0
+step_norm=9.882250556752995e-10
+true_residual=3.8898679170784134e-06
+J_true=-580320.01788681559
+=== 80x80, 2 GPU, rows ===
+rank=0 local_rank=0 visible=2 GPU=0 PCI=0002:01:00.0
+rank=1 local_rank=1 visible=2 GPU=1 PCI=0006:01:00.0
+M=80
+N=80
+processes=2
+status=converged_step
+iterations=220
+restarts=0
+step_norm=9.8822505567008247e-10
+true_residual=3.8898702417214922e-06
+J_true=-580320.01788681734
+=== 80x40, 2 GPU, columns ===
+rank=0 local_rank=0 visible=2 GPU=0 PCI=0002:01:00.0
+rank=1 local_rank=1 visible=2 GPU=1 PCI=0006:01:00.0
+M=80
+N=40
+processes=2
+status=converged_step
+iterations=149
+restarts=0
+step_norm=7.9321936923600819e-10
+true_residual=1.5467992831259474e-06
+J_true=-289955.54935160116
+
+
+PS:
+
+Read file <solve.1663770.err> for stderr output of this job.
+
