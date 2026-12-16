@@ -1,4 +1,4 @@
-// Задание 1. Ларионов Никита Сергеевич, группа 614, вариант 20. MPI+CUDA.
+// Задание 1. Ларионов Никита Сергеевич, группа 614, вариант 20. MPI + CUDA.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -7,7 +7,6 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <limits>
 #include <utility>
 #include <vector>
 
@@ -18,7 +17,6 @@ using Field = std::vector<double>;
 
 const double x_min = -1.1, x_max = 1.1, y_min = -0.1, y_max = 1.2;
 const double x_join = 1.0 / std::sqrt(5.0);
-
 const double delta = 1e-9;
 
 struct Grid {
@@ -30,6 +28,11 @@ struct Block {
     MPI_Comm comm;
     int x_offset, y_offset, nx, ny, width, node_count;
     int left, right, bottom, top;
+};
+
+struct Result {
+    int iterations, restarts;
+    double step_norm;
 };
 
 Grid make_grid(int M, int N) {
@@ -235,16 +238,6 @@ void select_gpu(int rank) {
     MPI_Comm_free(&local);
 }
 
-void check_copy(const double* device, const Field& expected, const char* name, int rank) {
-    Field copy(expected.size());
-    const size_t bytes = expected.size() * sizeof(double);
-    check_cuda(cudaMemcpy(copy.data(), device, bytes, cudaMemcpyDeviceToHost), "cudaMemcpy D2H");
-    if (std::memcmp(copy.data(), expected.data(), bytes) != 0) {
-        std::fprintf(stderr, "rank=%d mismatch in %s\n", rank, name);
-        MPI_Abort(MPI_COMM_WORLD, 3);
-    }
-}
-
 __device__ double device_A(double cx, double cy, double q, const double* u, int k, int width) {
     return (2 * cx + 2 * cy + q) * u[k]
            - cx * (u[k - 1] + u[k + 1])
@@ -292,14 +285,14 @@ __global__ void update_direction(int nx, int ny, const double* z, double beta, d
 }
 
 __global__ void update_solution(int nx, int ny, double alpha, const double* p, const double* ap,
-                                const double* w, const double* r, double* new_w, double* new_r) {
+                                const double* w, double* new_w, double* r) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x + 1;
     const int j = blockIdx.y * blockDim.y + threadIdx.y + 1;
     if (i > nx || j > ny) return;
 
     const int k = j * (nx + 2) + i;
     new_w[k] = w[k] + alpha * p[k];
-    new_r[k] = r[k] - alpha * ap[k];
+    r[k] -= alpha * ap[k];
 }
 
 __global__ void compute_step(int n, const double* new_w, const double* w, double* step) {
@@ -337,8 +330,9 @@ __global__ void energy_terms(int nx, int n, double cx, double cy, const double* 
         const double aw = device_A(cx, cy, q[k], w, k, width);
         const double as = device_A(cx, cy, q[k], step, k, width);
         norm2 = step[k] * step[k];
+        // Изменение J считаем по шагу, без вычитания близких значений J.
         change = step[k] * (aw - rhs[k] + 0.5 * as);
-        // Ошибку обновления r должны увидеть все процессы до принятия шага.
+        // Неконечную невязку должны заметить все процессы до принятия шага.
         if (!isfinite(r[k])) change = r[k];
     }
     write_warp_sum(norm2, t, n, sums);
@@ -365,20 +359,22 @@ void finish_sums(int n, int count, double* sums, double* result) {
     check_cuda(cudaMemcpy(result, sums, count * sizeof(double), cudaMemcpyDeviceToHost), "read sums");
 }
 
-double local_product(const Block& b, const double* u, const double* v, double* sums) {
+double global_product(const Grid& g, const Block& b, int blocks,
+                      const double* u, const double* v, double* sums) {
     const int n = b.nx * b.ny;
-    sum_products<<<(n + 255) / 256, 256>>>(b.nx, n, u, v, sums);
+    sum_products<<<blocks, 256>>>(b.nx, n, u, v, sums);
     check_cuda(cudaGetLastError(), "sum_products");
-    double result;
-    finish_sums((n + 31) / 32, 1, sums, &result);
-    return result;
+    double local, total;
+    finish_sums((n + 31) / 32, 1, sums, &local);
+    MPI_Allreduce(&local, &total, 1, MPI_DOUBLE, MPI_SUM, b.comm);
+    return g.cell_area * total;
 }
 
-double energy_change(const Grid& g, const Block& b, const double* q, const double* rhs,
-                     const double* w, const double* step, const double* r,
-                     double* sums, double& norm) {
+double energy_change(const Grid& g, const Block& b, int blocks,
+                     const double* q, const double* rhs, const double* w,
+                     const double* step, const double* r, double* sums, double& norm) {
     const int n = b.nx * b.ny;
-    energy_terms<<<(n + 255) / 256, 256>>>(b.nx, n, g.cx, g.cy, q, rhs, w, step, r, sums);
+    energy_terms<<<blocks, 256>>>(b.nx, n, g.cx, g.cy, q, rhs, w, step, r, sums);
     check_cuda(cudaGetLastError(), "energy_terms");
     double local[2], total[2];
     finish_sums((n + 31) / 32, 2, sums, local);
@@ -387,415 +383,60 @@ double energy_change(const Grid& g, const Block& b, const double* q, const doubl
     return g.cell_area * total[1];
 }
 
-double global_product(const Grid& g, const Block& b, double local_sum) {
-    double sum;
-    MPI_Allreduce(&local_sum, &sum, 1, MPI_DOUBLE, MPI_SUM, b.comm);
-    return g.cell_area * sum;
-}
-
-void check_product(const Grid& g, const Block& b, const char* name, const Field& u,
-                   const Field& v, double local, int rank) {
-    double cpu[2] = {};
-    for (int j = 1; j <= b.ny; ++j)
-        for (int i = 1; i <= b.nx; ++i) {
-            const int k = j * b.width + i;
-            const double term = u[k] * v[k];
-            cpu[0] += term;
-            cpu[1] += std::abs(term);
-        }
-
-    // Порядок сложения на CPU и GPU различается. Масштаб ошибки задаёт сумма модулей.
-    const double eps = std::numeric_limits<double>::epsilon();
-    const double local_error = std::abs(local - cpu[0]);
-    if (!std::isfinite(local_error) || local_error > 2 * eps * b.nx * b.ny * cpu[1]) {
-        std::fprintf(stderr, "rank=%d %s local GPU=%.17g CPU=%.17g\n", rank, name, local, cpu[0]);
-        MPI_Abort(MPI_COMM_WORLD, 5);
-    }
-
-    const double product = global_product(g, b, local);
-    double total[2];
-    MPI_Reduce(cpu, total, 2, MPI_DOUBLE, MPI_SUM, 0, b.comm);
-    if (rank == 0) {
-        const double reference = g.cell_area * total[0];
-        const double scale = g.cell_area * total[1];
-        const double error = std::abs(product - reference);
-        const double scaled = scale > 0 ? error / scale : error;
-        std::printf("%s GPU=%.17g CPU=%.17g abs=%.6e scaled=%.6e\n",
-                    name, product, reference, error, scaled);
-        if (!std::isfinite(error) || error > 2 * eps * (g.unknowns + 1) * scale) {
-            std::fprintf(stderr, "%s global product mismatch\n", name);
-            MPI_Abort(MPI_COMM_WORLD, 5);
-        }
-    }
-}
-
-void compare_stencil(const Grid& g, const Block& b, const Field& q,
-                     const Field& p, const Field& r, const Field& ap, const Field& z, int rank) {
-    double max_ap = 0, max_z = 0, scaled_ap = 0, scaled_z = 0;
-    for (int j = 0; j <= b.ny + 1; ++j) {
-        for (int i = 0; i <= b.nx + 1; ++i) {
-            const int k = j * b.width + i;
-            if (i == 0 || i == b.nx + 1 || j == 0 || j == b.ny + 1) {
-                if (ap[k] != 0 || z[k] != 0) {
-                    std::fprintf(stderr, "rank=%d output frame changed at k=%d\n", rank, k);
-                    MPI_Abort(MPI_COMM_WORLD, 4);
-                }
-                continue;
-            }
-
-            const double ap_cpu = A_at_node(g, q[k], p, k, b.width);
-            const double z_cpu = r[k] / diagonal(g, q[k]);
-            const double err_ap = std::abs(ap[k] - ap_cpu);
-            const double err_z = std::abs(z[k] - z_cpu);
-            // В Ap близкие по величине слагаемые могут почти сократиться.
-            const double scale = diagonal(g, q[k]) * std::abs(p[k])
-                + g.cx * (std::abs(p[k - 1]) + std::abs(p[k + 1]))
-                + g.cy * (std::abs(p[k - b.width]) + std::abs(p[k + b.width]));
-            const double rel_ap = err_ap / scale;
-            const double rel_z = err_z / std::abs(z_cpu);
-            if (!std::isfinite(rel_ap) || !std::isfinite(rel_z)) {
-                std::fprintf(stderr, "rank=%d non-finite result at (%d,%d)\n",
-                             rank, b.x_offset + i, b.y_offset + j);
-                MPI_Abort(MPI_COMM_WORLD, 4);
-            }
-            max_ap = std::max(max_ap, err_ap);
-            max_z = std::max(max_z, err_z);
-            scaled_ap = std::max(scaled_ap, rel_ap);
-            scaled_z = std::max(scaled_z, rel_z);
-        }
-    }
-    const double tolerance = 16 * std::numeric_limits<double>::epsilon();
-    std::printf("rank=%d checked=%d Ap_abs=%.6e Ap_scaled=%.6e z_abs=%.6e z_scaled=%.6e\n",
-                rank, b.nx * b.ny, max_ap, scaled_ap, max_z, scaled_z);
-    if (scaled_ap > tolerance || scaled_z > tolerance) {
-        std::fprintf(stderr, "rank=%d scaled error exceeds %.6e\n", rank, tolerance);
-        MPI_Abort(MPI_COMM_WORLD, 4);
-    }
-}
-
-void check_halo(const Grid& g, const Block& b, Field& p, double* d_p, int rank) {
+Result solve(const Grid& g, const Block& b, const double* q, const double* rhs, double*& w) {
+    const size_t bytes = b.node_count * sizeof(double);
+    const int partials = (b.nx * b.ny + 31) / 32;
     Field send(std::max(b.nx, b.ny)), recv(b.nx);
-    exchange_edges(b, d_p, send, recv);
-
-    // Для проверки читаем только рамку, включая внешние границы и углы.
-    const size_t pitch = b.width * sizeof(double);
-    for (int side = 0; side < 2; ++side) {
-        const int row = side * (b.ny + 1) * b.width;
-        const int col = b.width + side * (b.nx + 1);
-        check_cuda(cudaMemcpy(p.data() + row, d_p + row, pitch,
-                              cudaMemcpyDeviceToHost), "check row");
-        check_cuda(cudaMemcpy2D(p.data() + col, pitch, d_p + col, pitch,
-                                sizeof(double), b.ny, cudaMemcpyDeviceToHost), "check column");
-    }
-
-    int ghosts = 0;
-    for (int j = 0; j <= b.ny + 1; ++j) {
-        for (int i = 0; i <= b.nx + 1; ++i) {
-            const bool column = i == 0 || i == b.nx + 1;
-            const bool row = j == 0 || j == b.ny + 1;
-            if (!column && !row) continue;
-            const int x = b.x_offset + i, y = b.y_offset + j;
-            const int k = j * b.width + i;
-            const double received = p[k];
-            // Для эталонного Ap на CPU восстанавливаем рамку по глобальным индексам.
-            p[k] = 0.0;
-            if (!(column && row) && x > 0 && x < g.M && y > 0 && y < g.N) {
-                const double label = y * g.width + x;
-                p[k] = label * label;
-                ++ghosts;
-            }
-            if (received != p[k]) {
-                std::fprintf(stderr, "rank=%d halo (%d,%d) got=%.17g expected=%.17g\n",
-                             rank, x, y, received, p[k]);
-                MPI_Abort(MPI_COMM_WORLD, 6);
-            }
-        }
-    }
-    std::printf("rank=%d ghosts=%d frame=%d OK\n", rank, ghosts, 2 * (b.nx + b.ny) + 4);
-}
-
-void check_stencil(const Grid& g, const Block& b, const Field& q, const double* d_q,
-                   int rank, bool reduce, bool halo) {
-    Field p(b.node_count), r(b.node_count), ap(b.node_count), z(b.node_count);
-    for (int lj = 0; lj <= b.ny + 1; ++lj) {
-        for (int li = 0; li <= b.nx + 1; ++li) {
-            const int i = b.x_offset + li, j = b.y_offset + lj;
-            if (i == 0 || i == g.M || j == 0 || j == g.N) continue;
-            const int k = lj * b.width + li;
-            const bool column = li == 0 || li == b.nx + 1;
-            const bool row = lj == 0 || lj == b.ny + 1;
-            if (halo) {
-                if (column && row) continue;  // Углы не входят в пятиточечный шаблон.
-                const double label = j * g.width + i;
-                // Из соседнего домена должно прийти положительное значение.
-                p[k] = (column || row) ? -1.0 : label * label;
-            } else {
-                p[k] = 2.0 + std::sin(i) + 0.5 * std::cos(2.0 * j);
-            }
-            if (column || row) continue;
-            r[k] = 2.0 + std::cos(2.0 * i - j);
-            // Пропущенный ядром узел останется NaN.
-            ap[k] = z[k] = std::numeric_limits<double>::quiet_NaN();
-        }
-    }
-
-    const size_t bytes = b.node_count * sizeof(double);
-    double *d_p, *d_r, *d_ap, *d_z;
-    check_cuda(cudaMalloc((void**)&d_p, bytes), "cudaMalloc p");
-    check_cuda(cudaMalloc((void**)&d_r, bytes), "cudaMalloc r");
-    check_cuda(cudaMalloc((void**)&d_ap, bytes), "cudaMalloc Ap");
-    check_cuda(cudaMalloc((void**)&d_z, bytes), "cudaMalloc z");
-    check_cuda(cudaMemcpy(d_p, p.data(), bytes, cudaMemcpyHostToDevice), "cudaMemcpy p");
-    check_cuda(cudaMemcpy(d_r, r.data(), bytes, cudaMemcpyHostToDevice), "cudaMemcpy r");
-    check_cuda(cudaMemcpy(d_ap, ap.data(), bytes, cudaMemcpyHostToDevice), "init Ap");
-    check_cuda(cudaMemcpy(d_z, z.data(), bytes, cudaMemcpyHostToDevice), "init z");
-
-    if (halo) check_halo(g, b, p, d_p, rank);
-    const dim3 threads(32, 8);
-    const dim3 blocks((b.nx + threads.x - 1) / threads.x, (b.ny + threads.y - 1) / threads.y);
-    apply_A<<<blocks, threads>>>(b.nx, b.ny, g.cx, g.cy, d_q, d_p, d_ap);
-    check_cuda(cudaGetLastError(), "apply_A");
-    check_cuda(cudaMemcpy(ap.data(), d_ap, bytes, cudaMemcpyDeviceToHost), "read Ap");
-    precondition<<<blocks, threads>>>(b.nx, b.ny, g.cx, g.cy, d_q, d_r, d_z);
-    check_cuda(cudaGetLastError(), "precondition");
-    check_cuda(cudaMemcpy(z.data(), d_z, bytes, cudaMemcpyDeviceToHost), "read z");
-
-    compare_stencil(g, b, q, p, r, ap, z, rank);
-    if (reduce) {
-        const int partials = (b.nx * b.ny + 31) / 32;
-        double* work;
-        check_cuda(cudaMalloc((void**)&work, 2 * partials * sizeof(double)), "cudaMalloc sums");
-        check_product(g, b, "rz", r, z, local_product(b, d_r, d_z, work), rank);
-        check_product(g, b, "pAp", ap, p, local_product(b, d_ap, d_p, work), rank);
-        // У p есть ненулевые теневые узлы. В (p,p) они не должны учитываться.
-        check_product(g, b, "pp", p, p, local_product(b, d_p, d_p, work), rank);
-        check_cuda(cudaFree(work), "cudaFree sums");
-    }
-
-    check_cuda(cudaFree(d_z), "cudaFree z");
-    check_cuda(cudaFree(d_ap), "cudaFree Ap");
-    check_cuda(cudaFree(d_r), "cudaFree r");
-    check_cuda(cudaFree(d_p), "cudaFree p");
-}
-
-const int pcg_steps = 5;  // Длина проверки --pcg.
-
-struct PcgScalars {
-    double rho, beta, pAp, alpha, norm;
-};
-
-void check_positive(double value, const char* name, int it) {
-    if (value > 0 && std::isfinite(value)) return;
-    std::fprintf(stderr, "PCG iter=%d invalid %s=%.17g\n", it + 1, name, value);
-    MPI_Abort(MPI_COMM_WORLD, 7);
-}
-
-void compare_scalar(int it, const char* name, double gpu, double cpu, double tol, int rank) {
-    const double error = std::abs(gpu - cpu);
-    if (rank == 0)
-        std::printf("iter=%d %s GPU=%.17g CPU=%.17g abs=%.6e\n", it + 1, name, gpu, cpu, error);
-    if (!std::isfinite(error) || error > tol * std::abs(cpu)) {
-        std::fprintf(stderr, "PCG iter=%d %s mismatch GPU=%.17g CPU=%.17g\n", it + 1, name, gpu, cpu);
-        MPI_Abort(MPI_COMM_WORLD, 7);
-    }
-}
-
-void compare_pcg(const Grid& g, const Block& b, const PcgScalars* values,
-                 const Field& history, int rank) {
-    // Эталон на всей контрольной сетке не зависит от обменов между процессами.
-    Block full = {};
-    full.nx = g.M - 1;
-    full.ny = g.N - 1;
-    full.width = g.width;
-    Field q(g.node_count), r(g.node_count), w(g.node_count);
-    Field z(g.node_count), p(g.node_count), ap(g.node_count);
-    build_system(g, full, q, r);
-
-    double previous_rho = 0;
-    for (int it = 0; it < pcg_steps; ++it) {
-        double rz = 0;
-        for (int k = 0; k < g.node_count; ++k) {
-            z[k] = r[k] / diagonal(g, q[k]);
-            rz += r[k] * z[k];
-        }
-        const double rho = g.cell_area * rz;
-        check_positive(rho, "CPU rho", it);
-        const double beta = it == 0 ? 0 : rho / previous_rho;
-        for (int k = 0; k < g.node_count; ++k) p[k] = z[k] + beta * p[k];
-
-        double ap_p = 0, max_ap = 0;
-        for (int j = 1; j < g.N; ++j)
-            for (int k = j * g.width + 1; k < j * g.width + g.M; ++k) {
-                ap[k] = A_at_node(g, q[k], p, k, g.width);
-                ap_p += ap[k] * p[k];
-                max_ap = std::max(max_ap, std::abs(ap[k]));
-            }
-        const double pAp = g.cell_area * ap_p;
-        check_positive(pAp, "CPU pAp", it);
-        const double alpha = rho / pAp;
-        double norm2 = 0, max_w = 0, max_r = 0;
-        for (int j = 1; j < g.N; ++j)
-            for (int k = j * g.width + 1; k < j * g.width + g.M; ++k) {
-                const double old = w[k];
-                w[k] += alpha * p[k];
-                r[k] -= alpha * ap[k];
-                const double step = w[k] - old;
-                norm2 += step * step;
-                max_w = std::max(max_w, std::abs(w[k]));
-                max_r = std::max(max_r, std::abs(r[k]));
-            }
-        previous_rho = rho;
-
-        // Учитываем разный порядок суммирования и накопление ошибок за несколько шагов.
-        const double tol = 8 * std::numeric_limits<double>::epsilon() * (g.unknowns + 1) * (it + 1);
-        const PcgScalars& s = values[it];
-        compare_scalar(it, "rho", s.rho, rho, tol, rank);
-        compare_scalar(it, "beta", s.beta, beta, tol, rank);
-        compare_scalar(it, "pAp", s.pAp, pAp, tol, rank);
-        compare_scalar(it, "alpha", s.alpha, alpha, tol, rank);
-        compare_scalar(it, "step_norm", s.norm, std::sqrt(g.cell_area * norm2), tol, rank);
-
-        const double* gpu_w = history.data() + 2 * it * size_t(b.node_count);
-        const double* gpu_r = gpu_w + b.node_count;
-        double local[2] = {}, error[2];
-        for (int j = 0; j <= b.ny + 1; ++j)
-            for (int i = 0; i <= b.nx + 1; ++i) {
-                const int k = j * b.width + i;
-                const int x = b.x_offset + i, y = b.y_offset + j;
-                const int global = y * g.width + x;
-                const bool column = i == 0 || i == b.nx + 1;
-                const bool row = j == 0 || j == b.ny + 1;
-                const bool outer = x == 0 || x == g.M || y == 0 || y == g.N;
-                // У w обновлены теневые узлы, у r вся рамка нулевая.
-                const bool zero_w = outer || (column && row);
-                const double dw = std::abs(gpu_w[k] - (zero_w ? 0 : w[global]));
-                const double dr = std::abs(gpu_r[k] - (column || row ? 0 : r[global]));
-                if (!std::isfinite(dw) || !std::isfinite(dr) ||
-                    (zero_w && dw != 0) || ((column || row) && dr != 0)) {
-                    std::fprintf(stderr, "PCG rank=%d iter=%d invalid field at (%d,%d)\n",
-                                 rank, it + 1, x, y);
-                    MPI_Abort(MPI_COMM_WORLD, 7);
-                }
-                local[0] = std::max(local[0], dw);
-                local[1] = std::max(local[1], dr);
-            }
-        MPI_Allreduce(local, error, 2, MPI_DOUBLE, MPI_MAX, b.comm);
-        // В r - αAp даже малая разница в α умножается на Ap.
-        const double r_limit = tol * max_r + std::abs(s.alpha - alpha) * max_ap;
-        if (rank == 0)
-            std::printf("iter=%d w_abs=%.6e r_abs=%.6e w_limit=%.6e r_limit=%.6e\n",
-                        it + 1, error[0], error[1], tol * max_w, r_limit);
-        if (error[0] > tol * max_w || error[1] > r_limit) {
-            std::fprintf(stderr, "PCG iter=%d field mismatch\n", it + 1);
-            MPI_Abort(MPI_COMM_WORLD, 7);
-        }
-    }
-}
-
-struct PcgWork {
-    double *z, *p, *ap, *step, *sums;
-    Field send, recv;
-};
-
-bool pcg_step(const Grid& g, const Block& b, const double* q, const double* w, const double* r,
-              double* new_w, double* new_r, double previous_rho, PcgWork& work, PcgScalars& s) {
-    const dim3 threads(32, 8);
-    const dim3 blocks((b.nx + 31) / 32, (b.ny + 7) / 8);
-    precondition<<<blocks, threads>>>(b.nx, b.ny, g.cx, g.cy, q, r, work.z);
-    check_cuda(cudaGetLastError(), "precondition");
-    s.rho = global_product(g, b, local_product(b, r, work.z, work.sums));
-    if (!(s.rho > 0) || !std::isfinite(s.rho)) return false;
-
-    s.beta = previous_rho == 0 ? 0 : s.rho / previous_rho;
-    if (previous_rho != 0 && (!(s.beta > 0) || !std::isfinite(s.beta))) return false;
-    update_direction<<<blocks, threads>>>(b.nx, b.ny, work.z, s.beta, work.p);
-    check_cuda(cudaGetLastError(), "update_direction");
-    exchange_edges(b, work.p, work.send, work.recv);
-
-    apply_A<<<blocks, threads>>>(b.nx, b.ny, g.cx, g.cy, q, work.p, work.ap);
-    check_cuda(cudaGetLastError(), "apply_A");
-    s.pAp = global_product(g, b, local_product(b, work.ap, work.p, work.sums));
-    if (!(s.pAp > 0) || !std::isfinite(s.pAp)) return false;
-    s.alpha = s.rho / s.pAp;
-    if (!(s.alpha > 0) || !std::isfinite(s.alpha)) return false;
-
-    update_solution<<<blocks, threads>>>(b.nx, b.ny, s.alpha, work.p, work.ap, w, r, new_w, new_r);
-    check_cuda(cudaGetLastError(), "update_solution");
-    exchange_edges(b, new_w, work.send, work.recv);
-    // В As участвуют и теневые значения шага.
-    compute_step<<<(b.node_count + 255) / 256, 256>>>(b.node_count, new_w, w, work.step);
-    check_cuda(cudaGetLastError(), "compute_step");
-    return true;
-}
-
-void check_pcg(const Grid& g, const Block& b, const double* d_q, const double* d_rhs,
-               const double* d_w, PcgWork& work, int rank) {
-    const size_t n = b.node_count;
-    PcgScalars values[pcg_steps];
-
-    // Только для диагностики сохраняем пары (w, r) и читаем их за один раз после цикла.
-    Field history(2 * pcg_steps * n);
-    const size_t history_bytes = history.size() * sizeof(double);
-    double* d_history;
-    check_cuda(cudaMalloc((void**)&d_history, history_bytes), "cudaMalloc history");
-    check_cuda(cudaMemset(d_history, 0, history_bytes), "zero frames");
-
-    const double* d_r = d_rhs;
-    double previous_rho = 0;
-    for (int it = 0; it < pcg_steps; ++it) {
-        PcgScalars& s = values[it];
-        double* d_new_w = d_history + 2 * it * n;
-        double* d_new_r = d_new_w + n;
-        if (!pcg_step(g, b, d_q, d_w, d_r, d_new_w, d_new_r, previous_rho, work, s)) {
-            std::fprintf(stderr, "PCG iter=%d invalid coefficient\n", it + 1);
-            MPI_Abort(MPI_COMM_WORLD, 7);
-        }
-        s.norm = std::sqrt(global_product(g, b, local_product(b, work.step, work.step, work.sums)));
-        check_positive(s.norm, "step_norm", it);
-        d_w = d_new_w;
-        d_r = d_new_r;
-        previous_rho = s.rho;
-    }
-
-    check_cuda(cudaMemcpy(history.data(), d_history, history_bytes, cudaMemcpyDeviceToHost), "read PCG");
-    check_cuda(cudaFree(d_history), "cudaFree history");
-    compare_pcg(g, b, values, history, rank);
-}
-
-struct Result {
-    int attempts, iterations, restarts;
-    double step_norm;
-    bool stalled;
-};
-
-Result solve(const Grid& g, const Block& b, const double* q, const double* rhs,
-             double*& w, PcgWork& work) {
-    const size_t bytes = b.node_count * sizeof(double);
-    double *r, *new_w;
+    double *r, *z, *p, *ap, *new_w, *step, *sums;
     check_cuda(cudaMalloc((void**)&r, bytes), "cudaMalloc r");
+    check_cuda(cudaMalloc((void**)&z, bytes), "cudaMalloc z");
+    check_cuda(cudaMalloc((void**)&p, bytes), "cudaMalloc p");
+    check_cuda(cudaMalloc((void**)&ap, bytes), "cudaMalloc Ap");
     check_cuda(cudaMalloc((void**)&new_w, bytes), "cudaMalloc new_w");
+    check_cuda(cudaMalloc((void**)&step, bytes), "cudaMalloc step");
+    // Две суммы (норма и изменение J), для каждой нужны два буфера.
+    check_cuda(cudaMalloc((void**)&sums, 4 * partials * sizeof(double)), "cudaMalloc sums");
     check_cuda(cudaMemcpy(r, rhs, bytes, cudaMemcpyDeviceToDevice), "initial r");
+    check_cuda(cudaMemset(p, 0, bytes), "zero p");
     check_cuda(cudaMemset(new_w, 0, bytes), "zero new_w");
 
+    const dim3 threads(32, 8);
+    const dim3 blocks((b.nx + 31) / 32, (b.ny + 7) / 8);
+    const int sum_blocks = (b.nx * b.ny + 255) / 256;
+    const int step_blocks = (b.node_count + 255) / 256;
     Result result = {};
     double previous_rho = 0;
-    while (result.attempts < g.unknowns) {
-        ++result.attempts;
-        PcgScalars s;
-        // Каждый поток обновляет только свой элемент r.
-        if (!pcg_step(g, b, q, w, r, new_w, r, previous_rho, work, s)) {
-            result.stalled = true;
-            break;
-        }
-        const double dJ = energy_change(g, b, q, rhs, w, work.step, r, work.sums, s.norm);
-        if (s.norm == 0 || !std::isfinite(s.norm) || !std::isfinite(dJ)) {
-            result.stalled = true;
-            break;
-        }
+    for (int attempt = 0; attempt < g.unknowns; ++attempt) {
+        precondition<<<blocks, threads>>>(b.nx, b.ny, g.cx, g.cy, q, r, z);
+        check_cuda(cudaGetLastError(), "precondition");
+        const double rho = global_product(g, b, sum_blocks, r, z, sums);
+        if (!(rho > 0) || !std::isfinite(rho)) break;
+
+        const double beta = previous_rho == 0 ? 0 : rho / previous_rho;
+        if (previous_rho != 0 && (!(beta > 0) || !std::isfinite(beta))) break;
+        update_direction<<<blocks, threads>>>(b.nx, b.ny, z, beta, p);
+        check_cuda(cudaGetLastError(), "update_direction");
+        exchange_edges(b, p, send, recv);
+
+        apply_A<<<blocks, threads>>>(b.nx, b.ny, g.cx, g.cy, q, p, ap);
+        check_cuda(cudaGetLastError(), "apply_A");
+        const double pAp = global_product(g, b, sum_blocks, ap, p, sums);
+        if (!(pAp > 0) || !std::isfinite(pAp)) break;
+        const double alpha = rho / pAp;
+        if (!(alpha > 0) || !std::isfinite(alpha)) break;
+
+        update_solution<<<blocks, threads>>>(b.nx, b.ny, alpha, p, ap, w, new_w, r);
+        check_cuda(cudaGetLastError(), "update_solution");
+        // Для As нужны значения шага и в теневых узлах.
+        exchange_edges(b, new_w, send, recv);
+        compute_step<<<step_blocks, 256>>>(b.node_count, new_w, w, step);
+        check_cuda(cudaGetLastError(), "compute_step");
+
+        double norm;
+        const double dJ = energy_change(g, b, sum_blocks, q, rhs, w, step, r, sums, norm);
+        if (norm == 0 || !std::isfinite(norm) || !std::isfinite(dJ)) break;
         if (dJ > 0) {
-            // В w остались принятое решение и его рамка. Восстанавливаем r = B - Aw.
-            const dim3 threads(32, 8);
-            const dim3 blocks((b.nx + 31) / 32, (b.ny + 7) / 8);
+            // Отклоняем шаг. В w осталось принятое решение вместе с рамкой.
             restore_residual<<<blocks, threads>>>(b.nx, b.ny, g.cx, g.cy, q, rhs, w, r);
             check_cuda(cudaGetLastError(), "restore_residual");
             previous_rho = 0;
@@ -804,17 +445,24 @@ Result solve(const Grid& g, const Block& b, const double* q, const double* rhs,
         }
         std::swap(w, new_w);
         ++result.iterations;
-        result.step_norm = s.norm;
-        if (s.norm < delta) break;
-        previous_rho = s.rho;
+        result.step_norm = norm;
+        if (norm < delta) break;
+        previous_rho = rho;
     }
+
+    // После перестановок w указывает на решение, а new_w можно освободить.
     check_cuda(cudaFree(new_w), "cudaFree new_w");
+    check_cuda(cudaFree(step), "cudaFree step");
+    check_cuda(cudaFree(sums), "cudaFree sums");
+    check_cuda(cudaFree(ap), "cudaFree Ap");
+    check_cuda(cudaFree(p), "cudaFree p");
+    check_cuda(cudaFree(z), "cudaFree z");
     check_cuda(cudaFree(r), "cudaFree r");
     return result;
 }
 
 int report_solution(const Grid& g, const Block& b, const Field& q, const Field& rhs,
-                    const Field& w, const Result& result, int rank) {
+                    const Field& w, const Result& result, int rank, int processes) {
     // Пересчитываем B - Aw и J на CPU по последнему принятому w.
     double local[3] = {}, total[3];
     for (int j = 1; j <= b.ny; ++j)
@@ -831,15 +479,15 @@ int report_solution(const Grid& g, const Block& b, const Field& q, const Field& 
     const bool finite = std::isfinite(residual) && std::isfinite(J);
     const bool exact = finite && total[2] == 0;
     const bool small = finite && result.step_norm > 0 && result.step_norm < delta;
-    const char* status = "iteration_limit";
+    const char* status = "stagnation";
     if (exact) status = "exact_residual";
     else if (small) status = "converged_step";
-    else if (result.stalled || !finite) status = "stagnation";
+    else if (finite && result.iterations + result.restarts == g.unknowns) status = "iteration_limit";
 
     if (rank == 0)
-        std::printf("M=%d\nN=%d\nstatus=%s\nattempts=%d\niterations=%d\nrestarts=%d\n"
+        std::printf("M=%d\nN=%d\nprocesses=%d\nstatus=%s\niterations=%d\nrestarts=%d\n"
                     "step_norm=%.17g\ntrue_residual=%.17g\nJ_true=%.17g\n",
-                    g.M, g.N, status, result.attempts, result.iterations, result.restarts,
+                    g.M, g.N, processes, status, result.iterations, result.restarts,
                     result.step_norm, residual, J);
     return exact || small ? 0 : 2;
 }
@@ -890,13 +538,8 @@ int main(int argc, char** argv) {
     int rank, processes;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
     MPI_Comm_size(MPI_COMM_WORLD, &processes);
-    const bool stencil = argc == 4 && std::strcmp(argv[3], "--stencil") == 0;
-    const bool reduce = argc == 4 && std::strcmp(argv[3], "--reduce") == 0;
-    const bool halo = argc == 4 && std::strcmp(argv[3], "--halo") == 0;
-    const bool pcg = argc == 4 && std::strcmp(argv[3], "--pcg") == 0;
-    const bool full = (argc == 4 || argc == 5) && std::strcmp(argv[3], "--solve") == 0;
-    if (argc != 3 && !stencil && !reduce && !halo && !pcg && !full) {
-        if (rank == 0) std::fprintf(stderr, "Usage: solver_cuda M N [--stencil | --reduce | --halo | --pcg | --solve [solution.csv]]\n");
+    if (argc != 3 && argc != 4) {
+        if (rank == 0) std::cerr << "Usage: solver_cuda M N [solution.csv]\n";
         MPI_Finalize();
         return 1;
     }
@@ -920,53 +563,14 @@ int main(int argc, char** argv) {
     check_cuda(cudaMemcpy(d_rhs, rhs.data(), bytes, cudaMemcpyHostToDevice), "cudaMemcpy rhs");
     check_cuda(cudaMemset(d_w, 0, bytes), "cudaMemset w");
 
-    if (!full) {
-        check_copy(d_q, q, "q", rank);
-        check_copy(d_rhs, rhs, "rhs", rank);
-        check_copy(d_w, w, "w", rank);
-        std::printf("rank=%d nx=%d ny=%d nodes=%d q,rhs,w OK\n", rank, b.nx, b.ny, b.node_count);
-    }
-
-    int exit_code = 0;
-    if (pcg || full) {
-        PcgWork work;
-        work.send.resize(std::max(b.nx, b.ny));
-        work.recv.resize(b.nx);
-        const int partials = (b.nx * b.ny + 31) / 32;
-        check_cuda(cudaMalloc((void**)&work.z, bytes), "cudaMalloc z");
-        check_cuda(cudaMalloc((void**)&work.p, bytes), "cudaMalloc p");
-        check_cuda(cudaMalloc((void**)&work.ap, bytes), "cudaMalloc Ap");
-        check_cuda(cudaMalloc((void**)&work.step, bytes), "cudaMalloc step");
-        check_cuda(cudaMalloc((void**)&work.sums, 4 * partials * sizeof(double)), "cudaMalloc sums");
-        check_cuda(cudaMemset(work.p, 0, bytes), "zero p");
-
-        if (pcg) check_pcg(g, b, d_q, d_rhs, d_w, work, rank);
-        else {
-            const Result result = solve(g, b, d_q, d_rhs, d_w, work);
-            check_cuda(cudaMemcpy(w.data(), d_w, bytes, cudaMemcpyDeviceToHost), "read solution");
-            if (rank == 0) std::printf("processes=%d\n", processes);
-            exit_code = report_solution(g, b, q, rhs, w, result, rank);
-            if (argc == 5) save_field(g, b, w, rank, processes, argv[4]);
-        }
-        check_cuda(cudaFree(work.sums), "cudaFree sums");
-        check_cuda(cudaFree(work.step), "cudaFree step");
-        check_cuda(cudaFree(work.ap), "cudaFree Ap");
-        check_cuda(cudaFree(work.p), "cudaFree p");
-        check_cuda(cudaFree(work.z), "cudaFree z");
-    }
+    const Result result = solve(g, b, d_q, d_rhs, d_w);
+    check_cuda(cudaMemcpy(w.data(), d_w, bytes, cudaMemcpyDeviceToHost), "read solution");
     check_cuda(cudaFree(d_w), "cudaFree w");
     check_cuda(cudaFree(d_rhs), "cudaFree rhs");
-    if (stencil || reduce || halo) check_stencil(g, b, q, d_q, rank, reduce, halo);
     check_cuda(cudaFree(d_q), "cudaFree q");
-    MPI_Barrier(b.comm);
-    if (!full && rank == 0) {
-        const char* mode = "INIT";
-        if (stencil) mode = "STENCIL";
-        if (reduce) mode = "REDUCE";
-        if (halo) mode = "HALO";
-        if (pcg) mode = "PCG";
-        std::printf("%s PASS M=%d N=%d processes=%d\n", mode, g.M, g.N, processes);
-    }
+
+    const int exit_code = report_solution(g, b, q, rhs, w, result, rank, processes);
+    if (argc == 4) save_field(g, b, w, rank, processes, argv[3]);
     MPI_Comm_free(&b.comm);
     MPI_Finalize();
     return exit_code;

@@ -26,12 +26,12 @@ program=./build/solver_cuda_sm_60
 sha256sum solver_cuda.cu Makefile run_solve.sh "$program"
 
 echo "=== 80x80, 1 GPU ==="
-mpiexec -np 1 --bind-to core --report-bindings "$program" 80 80 --solve 80x80_p1.csv
+mpiexec -np 1 --bind-to core --report-bindings "$program" 80 80 80x80_p1.csv
 
 echo "=== 80x80, 2 GPU, rows ==="
 mpiexec -np 2 --map-by ppr:1:socket \
-    --bind-to core --report-bindings "$program" 80 80 --solve 80x80_p2.csv
+    --bind-to core --report-bindings "$program" 80 80 80x80_p2.csv
 
 echo "=== 80x40, 2 GPU, columns ==="
 mpiexec -np 2 --map-by ppr:1:socket \
-    --bind-to core --report-bindings "$program" 80 40 --solve 80x40_p2.csv
+    --bind-to core --report-bindings "$program" 80 40 80x40_p2.csv
