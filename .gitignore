@@ -27,6 +27,9 @@ results/
 
 # Приложения к отчёту и рабочие каталоги Polus
 !/report/latex/data/fields.npz
+!/reproduce/reference/seq_80x40.csv
+!/reproduce/reference/mpi_80x40_p2.csv
+!/reproduce/seq_cpu8/reference.csv
 job_*/
 build_*/
 .sending/
