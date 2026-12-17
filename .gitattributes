@@ -1,3 +1,2 @@
 *.sh linguist-detectable=false
-*.py linguist-detectable=false
-*.tex linguist-detectable=false
+*.awk linguist-detectable=false
