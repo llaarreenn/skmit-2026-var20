@@ -1,9 +1,12 @@
-# Архивы, материалы курса и первичные результаты
 archive/
 raw/
 materials/
 submission/
-experiments/
+backup*/
+*.bak
+*.orig
+*.backup
+*.bundle
 *.zip
 *.tar
 *.gz
@@ -12,52 +15,46 @@ experiments/
 *.xz
 *.7z
 *.rar
+
+/report/latex/
+/report_*/
+/polus_*/
+/cpu_compare/
+/large_fixed/
+/final/
+/*_preview/
+/*_*.md
+/cuda/tests/
+
+experiments/
+results/
+job_*/
+.sending/
+submitted.txt
 *.csv
 *.tsv
 *.dat
 *.bin
-*.npy
-*.npz
+*.np[yz]
 *.h5
 *.hdf5
 *.log
 *.out
 *.err
-results/
-
-# Приложения к отчёту и рабочие каталоги Polus
-!/report/latex/data/fields.npz
+*.sqlite
+*.prof
 !/reproduce/reference/seq_80x40.csv
 !/reproduce/reference/mpi_80x40_p2.csv
 !/reproduce/seq_cpu8/reference.csv
-job_*/
-build_*/
-.sending/
-submitted.txt
-*.sqlite
-*.prof
 
-# Локальные копии и материалы подготовки
-/archive/
-/polus_*/
-/cpu_compare/
-/large_fixed/
-/report_final/
-/report_release/
-/git_preview/
-/final/
-/CONTEXT_HANDOFF.md
-/FINAL_AUDIT.md
-/*AUDIT*.md
-/cuda/tests/
-
-# Сборка и профилирование
 build/
+build_*/
 *.o
 *.a
 *.so
 *.dylib
 *.dSYM/
+*.exe
 *.ptx
 *.cubin
 *.fatbin
@@ -69,16 +66,9 @@ solver_omp
 omp_thread_probe
 solver_mpi
 solver_hybrid
-solver_cuda
-solver_mpi_cuda
-solver_cuda_sm_*
-solver_original_sm_*
-solver_mpi_fast
-solver_hybrid_fast
-*.exe
-a.out
+solver_*_fast
+solver_*_sm_*
 
-# Временные файлы и локальные настройки
 .DS_Store
 ._*
 __MACOSX/
@@ -91,17 +81,9 @@ tmp/
 *.tmp
 *.swp
 *~
-*.aux
-*.xdv
-*.toc
-*.fls
-*.fdb_latexmk
-*.synctex
-/report/latex/report.pdf
 
-# Ключи и учётные данные
-.env
-.env.*
+.env*
+secrets/
 .ssh/
 .netrc
 .git-credentials
