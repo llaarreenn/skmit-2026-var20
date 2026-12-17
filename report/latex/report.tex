@@ -9,8 +9,8 @@
 \renewcommand{\tablename}{Таблица}
 \usepackage{amsmath,amssymb,geometry,booktabs,array,graphicx,float}
 \geometry{left=20mm,right=19mm,top=18mm,bottom=19mm,headheight=14pt}
-\usepackage[unicode,hidelinks]{hyperref}
-\hypersetup{pdfauthor={Ларионов Никита Сергеевич},pdftitle={Задача Дирихле. Вариант 20. Seq, OpenMP, MPI и MPI+OpenMP}}
+\usepackage[unicode,hidelinks,bookmarksdepth=3]{hyperref}
+\hypersetup{pdfauthor={Ларионов Никита Сергеевич},pdftitle={Задача Дирихле. Вариант 20. Seq, OpenMP, MPI, MPI+OpenMP и MPI+CUDA}}
 \setlength{\parindent}{1.1em}
 \setlength{\parskip}{.24em}
 \setlength{\emergencystretch}{2.5em}
@@ -28,6 +28,8 @@
 \setlength{\intextsep}{9pt plus 1pt minus 1pt}
 \renewcommand{\arraystretch}{1.1}
 \raggedbottom
+\newcommand{\resulttable}[3]{\begin{table}[H]\centering
+\caption{#2}\label{tab:#1}#3\setlength{\tabcolsep}{2.2pt}\input{tables/#1}\end{table}}
 \begin{document}
 \renewcommand{\figurename}{Рисунок}
 \renewcommand{\tablename}{Таблица}
@@ -35,7 +37,7 @@
 {\sffamily\small МОСКОВСКИЙ ГОСУДАРСТВЕННЫЙ УНИВЕРСИТЕТ ИМЕНИ М.\,В.~ЛОМОНОСОВА}\\[3pt]
 {\sffamily Факультет вычислительной математики и кибернетики}\\[9pt]
 {\bfseries\Large Решение задачи Дирихле\\[3pt] методом фиктивных областей}\\[7pt]
-{\sffamily\large Seq, OpenMP, MPI и MPI+OpenMP}\\[8pt]
+{\sffamily\large Seq, OpenMP, MPI, MPI+OpenMP и MPI+CUDA}\\[8pt]
 \textbf{Ларионов Никита Сергеевич}, группа 614, вариант 20\\[3pt]
 Задание №\,1 по курсу\\
 «Суперкомпьютерное моделирование и технологии»\\[3pt]
@@ -43,12 +45,14 @@
 \end{center}
 
 \medskip
-\noindent Задача решена методом сопряжённых градиентов на нескольких сетках. Для каждой сетки сравниваются результаты вычислений и время решения на IBM Polus. В OpenMP нити обрабатывают общие массивы, в MPI каждый процесс хранит свой участок сетки. Гибридная программа сочетает оба способа разбиения работы. За основу для сравнения принята последовательная программа (Seq).
+\noindent Задачу Дирихле в криволинейной области свели к разностной задаче на прямоугольной сетке. Полученную систему решали методом сопряжённых градиентов с диагональным предобусловливанием. На сетках $400\times600$ и $800\times1200$ сравнивали время решения до сходимости по норме шага, на сетке $12\,000\times18\,000$ --- время первых 14 и 20 шагов.
+
+На IBM Polus измеряли время решения системы и полное время программы. На самой большой сетке и построение системы, и проверка решения на CPU заняли больше времени, чем 14 итераций на одной GPU.
 
 \renewcommand{\contentsname}{Содержание}
-\setcounter{tocdepth}{2}
+\setcounter{tocdepth}{1}
 \begingroup
-\small
+\normalsize
 \setlength{\parskip}{0pt}
 \tableofcontents
 \endgroup
@@ -59,14 +63,22 @@
 \input{openmp}
 \input{mpi}
 \input{hybrid}
-% \input{cuda}
+\input{cuda}
 \input{comparison}
 
 \renewcommand{\refname}{Список литературы}
 \begin{thebibliography}{9}
-\addcontentsline{toc}{section}{\refname}
+\phantomsection\addcontentsline{toc}{section}{\refname}
 \bibitem{mokin} А.\,Ю.~Мокин. Задание по курсу «Суперкомпьютерное моделирование и технологии». Сентябрь 2026 г. Разделы 2--6, вариант 20. Требования и таблицы на с.~7--9.
 \bibitem{openmp} Н.\,Н.~Попова. Технология OpenMP. Лекции по курсу «Суперкомпьютерное моделирование и технологии», 17 и 24 сентября 2026 г.
 \bibitem{mpi} Н.\,Н.~Попова. Технология параллельного программирования MPI. Лекция по курсу «Суперкомпьютерное моделирование и технологии», 1 октября 2026 г.
+\bibitem{gpu} Методические указания к выполнению задания с использованием MPI+CUDA. Материалы курса, 2026 г. Файл \texttt{Task\_GPU\_2026.docx}.
+\bibitem{kolganov} А.~Колганов. Технология CUDA для высокопроизводительных вычислений на кластерах с графическими процессорами. Лекции 1, 2, 5 и 6. Материалы курса.
+\bibitem{kepler} М.~Милаков. Архитектура Кеплер. NVIDIA Corporation. Слайды 10--12, 45.
 \end{thebibliography}
+\noindent Исходные тексты программ и данные для построения графиков\par
+\noindent\url{https://github.com/llaarreenn/skmit-2026-var20/tree/mpi-cuda}
+\clearpage
+\appendix
+\input{appendix}
 \end{document}

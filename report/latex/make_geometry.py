@@ -8,6 +8,7 @@ from matplotlib.patches import Rectangle
 from matplotlib.lines import Line2D
 from matplotlib.ticker import FuncFormatter
 fig=Path(__file__).resolve().parent/'figures'
+fig.mkdir(exist_ok=True)
 plt.rcParams.update({'font.family':'DejaVu Sans','font.size':10,'axes.labelsize':10,'axes.titlesize':11,'legend.fontsize':9,'pdf.fonttype':42,'savefig.bbox':'tight','axes.grid':False})
 blue='#23647b'; orange='#c77b39'; gray='#777777'
 x=np.linspace(-1,1,1801); xstar=1/np.sqrt(5)
@@ -30,9 +31,9 @@ def domain(ax,px,py,split=False):
     ax.set(xlim=(-1.13,1.13),ylim=(-.13,1.23),xlabel='$x$',ylabel='$y$',xticks=[-1.1,0,1.1],yticks=[-.1,.55,1.2],aspect='equal')
     ax.xaxis.set_major_formatter(FuncFormatter(lambda v,_:f'{v:g}'.replace('.',',')))
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v,_:f'{v:g}'.replace('.',',')))
-# Exact own-node ranges and geometric domains.
+# Геометрические домены и диапазоны собственных узлов.
 f,axs=plt.subplots(1,2,figsize=(9.6,3.2),layout='constrained')
-for ax,px,py,t in [(axs[0],1,2,'2 процесса: 1×2'),(axs[1],2,2,'4 процесса: 2×2')]:
+for ax,px,py,t in [(axs[0],1,2,'2 процесса, 1×2'),(axs[1],2,2,'4 процесса, 2×2')]:
     domain(ax,px,py);ax.set_title(t)
     for artist in list(ax.texts):artist.remove()
     for a in range(px):
@@ -60,7 +61,7 @@ for left,owner in [(1.0,0),(6.15,1)]:
         ax.text(left+2.80,yy,f'$j={j}$',va='center',fontsize=8.5)
     ax.text(left+1.05,4.25,'Ранг '+str(owner)+(' (нижний)' if owner==0 else ' (верхний)'),ha='center',color=blue if owner==0 else orange,fontsize=10)
     ax.text(left+1.05,-.22,'Собственные: $1\\leq j\\leq40$' if owner==0 else 'Собственные: $41\\leq j\\leq79$',ha='center',fontsize=9)
-# j=40 belongs to rank 0; copy goes into lower halo of rank 1. j=41 reverse.
+# Строка j=40 передаётся от ранга 0 к рангу 1, строка j=41 — обратно.
 y40=.35+2*.61;y41=.35+3*.61
 ax.annotate('',xy=(5.85,y40),xytext=(4.3,y40),arrowprops=dict(arrowstyle='->',color=blue,lw=1.5))
 ax.annotate('',xy=(4.3,y41),xytext=(5.85,y41),arrowprops=dict(arrowstyle='->',color=orange,lw=1.5))
@@ -68,17 +69,17 @@ ax.plot(.8,3.88,'o',color=gray,ms=5);ax.text(1.05,3.88,'собственный �
 ax.plot(6.0,3.88,'o',color=gray,mfc='white',ms=5);ax.text(6.25,3.88,'теневая копия',va='center',fontsize=8.5)
 f.savefig(fig/'mpi_ownership.pdf');plt.close(f)
 
-# One PCG attempt; communication calls and acceptance branches.
+# Одна попытка PCG с обменами и проверкой шага.
 f,ax=plt.subplots(figsize=(8.8,3.5),layout='constrained');ax.set_xlim(0,12);ax.set_ylim(0,6.25);ax.axis('off')
 from matplotlib.patches import FancyBboxPatch
-boxes=[(1.7,5.55,r'$z=D^{-1}r$; $\rho=(r,z)_h$','Allreduce: 1 число'),(5.95,5.55,r'Обновить $p$; вычислить $Ap$','С обменом рамки $p$'),(10.25,5.55,r'$(Ap,p)_h$; $\alpha$','Allreduce: 1 число'),(10.25,3.45,r'Пробное $\widetilde w$, $r$; шаг $s$',r'Обмен рамки $\widetilde w$'),(5.95,3.45,r'$\|s\|_E$, $\Delta J$','Allreduce: 2 числа'),(1.7,3.45,r'$\Delta J>0$?','Контроль шага'),(1.7,1.1,r'Принять $\widetilde w$',r'$\|s\|_E<\delta$: остановка'),(5.95,1.1,r'Пересчитать $r=B-Aw$','Сброс направления'),(10.25,1.1,'Следующая попытка','PCG')]
+boxes=[(1.7,5.55,r'$z=\mathcal{D}^{-1}r$, $\rho=(r,z)_h$','Allreduce · 1 число'),(5.95,5.55,r'Обновить $p$ и найти $Ap$','Обмен рамки $p$'),(10.25,5.55,r'$(Ap,p)_h$, $\alpha$','Allreduce · 1 число'),(10.25,3.45,r'Пробные $\widetilde w$, $r$, шаг $s$',r'Обмен рамки $\widetilde w$'),(5.95,3.45,r'$\|s\|_E$, $\Delta J$','Allreduce · 2 числа'),(1.7,3.45,r'$\Delta J>0$?','Контроль шага'),(1.7,1.1,r'Принять $\widetilde w$',r'$0<\|s\|_E<\delta$ — стоп'),(5.95,1.1,r'Пересчитать $r=B-Aw$','Сброс направления'),(10.25,1.1,'Следующая попытка','PCG')]
 for i,(xx,yy,title,sub) in enumerate(boxes):
     c=orange if i in [5,7] else blue
     ax.add_patch(FancyBboxPatch((xx-1.55,yy-.53),3.1,1.06,boxstyle='round,pad=.05,rounding_size=.09',fc=c,alpha=.10,ec='none'))
     ax.add_patch(FancyBboxPatch((xx-1.55,yy-.53),3.1,1.06,boxstyle='round,pad=.05,rounding_size=.09',fc='none',ec=c,lw=.95))
     ax.text(xx,yy+.14,title,ha='center',va='center',fontsize=9);ax.text(xx,yy-.20,sub,ha='center',va='center',fontsize=8,color=c)
 def arrow(xy0,xy1):ax.annotate('',xy1,xy0,arrowprops=dict(arrowstyle='->',color='#555555',lw=1.1,shrinkA=1,shrinkB=1))
-arrow((3.28,5.55),(4.37,5.55));arrow((7.53,5.55),(8.67,5.55));arrow((10.25,5.00),(10.25,4.00));arrow((8.67,3.45),(7.53,3.45));arrow((4.37,3.45),(3.28,3.45));arrow((1.7,2.9),(1.7,1.67));ax.text(1.92,2.25,'нет',fontsize=8,va='center');arrow((3.28,3.18),(4.7,1.67));ax.text(3.55,2.65,'да',fontsize=8)
+arrow((3.28,5.55),(4.37,5.55));arrow((7.53,5.55),(8.67,5.55));arrow((10.25,5.00),(10.25,4.00));arrow((8.67,3.45),(7.53,3.45));arrow((4.37,3.45),(3.28,3.45));arrow((1.7,2.9),(1.7,1.67));ax.text(1.92,2.25,'нет',fontsize=8,va='center');arrow((3.28,3.18),(4.7,1.67));ax.text(3.4,2.25,'да',fontsize=8,va='center')
 arrow((7.53,1.1),(8.67,1.1));ax.plot([1.7,1.7,10.25],[.53,.15,.15],color='#555555',lw=1);arrow((10.25,.15),(10.25,.53));ax.text(5.9,.19,r'$\|s\|_E\geq\delta$',ha='center',va='bottom',fontsize=8,bbox=dict(fc='white',ec='none',pad=.5));
 f.savefig(fig/'mpi_pcg_flow.pdf');plt.close(f)
 
