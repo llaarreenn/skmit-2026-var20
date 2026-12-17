@@ -9,7 +9,7 @@
 \renewcommand{\tablename}{Таблица}
 \usepackage{amsmath,amssymb,geometry,booktabs,array,graphicx,float}
 \geometry{left=20mm,right=19mm,top=18mm,bottom=19mm,headheight=14pt}
-\usepackage[unicode,hidelinks]{hyperref}
+\usepackage[unicode,hidelinks,bookmarksdepth=3]{hyperref}
 \hypersetup{pdfauthor={Ларионов Никита Сергеевич},pdftitle={Задача Дирихле. Вариант 20. Seq, OpenMP, MPI и MPI+OpenMP}}
 \setlength{\parindent}{1.1em}
 \setlength{\parskip}{.24em}
@@ -43,7 +43,7 @@
 \end{center}
 
 \medskip
-\noindent Задача решена методом сопряжённых градиентов на нескольких сетках. Для каждой сетки сравниваются результаты вычислений и время решения на IBM Polus. В OpenMP нити обрабатывают общие массивы, в MPI каждый процесс хранит свой участок сетки. Гибридная программа сочетает оба способа разбиения работы. За основу для сравнения принята последовательная программа (Seq).
+\noindent Задачу Дирихле свели к разностной задаче на прямоугольной сетке. Систему решали методом сопряжённых градиентов с диагональным предобусловливанием. На IBM Polus сравнили поля решений и время расчёта. Ускорение вычисляли относительно последовательной программы (Seq) на той же сетке.
 
 \renewcommand{\contentsname}{Содержание}
 \setcounter{tocdepth}{2}
@@ -59,12 +59,11 @@
 \input{openmp}
 \input{mpi}
 \input{hybrid}
-% \input{cuda}
 \input{comparison}
 
 \renewcommand{\refname}{Список литературы}
 \begin{thebibliography}{9}
-\addcontentsline{toc}{section}{\refname}
+\phantomsection\addcontentsline{toc}{section}{\refname}
 \bibitem{mokin} А.\,Ю.~Мокин. Задание по курсу «Суперкомпьютерное моделирование и технологии». Сентябрь 2026 г. Разделы 2--6, вариант 20. Требования и таблицы на с.~7--9.
 \bibitem{openmp} Н.\,Н.~Попова. Технология OpenMP. Лекции по курсу «Суперкомпьютерное моделирование и технологии», 17 и 24 сентября 2026 г.
 \bibitem{mpi} Н.\,Н.~Попова. Технология параллельного программирования MPI. Лекция по курсу «Суперкомпьютерное моделирование и технологии», 1 октября 2026 г.
