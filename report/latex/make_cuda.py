@@ -202,7 +202,8 @@ last=''
 for j,m,a,v in sorted(other,key=lambda z:(z[0],z[1],names.index(z[2]),z[3])):
     if last!=j:cut(lines)
     last=j
-    lines.append(repeats(j[3:]+' '+m+' '+a+' '+v,other[j,m,a,v]))
+    node='C4' if a in ('G1','G2') else 'C2'
+    lines.append(repeats(node+' '+j[3:]+' '+m+' '+a+' '+v,other[j,m,a,v]))
 table('additional',head,lines)
 # Ранние этапы. Для основных измерений известен только интервал solve.
 lines=[]
@@ -277,14 +278,14 @@ for v in ('base','fast'):
         for i in range(p):
             rows=[dev[str(i)] for k,dev in data['profiles'].items() if v in k and f'_p{p}_' in k]
             assert len(rows)==3
-            profile('5954 C '+v[0]+f' {p}/{i}',rows)
+            profile('C3 C '+v[0]+f' {p}/{i}',rows)
 for j in ('1665026','1665748','1665877'):
     cut(kp);cut(cp)
     for k,dev in sorted(data['other'].items(),key=lambda z:(decode(z[0])[0],z[0])):
         if not k.startswith(j):continue
         m,a,v=decode(k)
         for i,b in sorted(dev.items()):
-            profile(j[3:]+' '+m+' '+v+f' {len(dev)}/{i}',[b])
+            profile('C4 '+m+' '+v+f' {len(dev)}/{i}',[b])
 table('kernels',['Профиль',r'$z$',r'$p$',r'$Ap$',r'$w,r$',r'$s$','Произв.','Суммы',r'$\Delta J$'],kp)
 table('copies',['Профиль','Ядра','H2D','D2H','D2D','Обнуление','МиБ'],cp)
 
@@ -298,12 +299,12 @@ def save(fig,key):
 for gpu in (False,True):
     group=names[5:] if gpu else names[1:5]
     resources=[1,2] if gpu else [20,160,20,160]
-    fig,aa=plt.subplots(2,2,figsize=(8.55,5.25))
-    fig.subplots_adjust(left=.085,right=.99,top=.845,bottom=.07,wspace=.31,hspace=.27)
+    fig,aa=plt.subplots(2,2,figsize=(8.4,5.25))
+    fig.subplots_adjust(left=.091,right=.985,top=.84,bottom=.065,wspace=.34,hspace=.27)
     for col,timer in enumerate(('solve','total')):
         for line in (0,1):
             ax=aa[line,col]
-            if not line:ax.set_title(['Решение','Полное время'][col],fontsize=11)
+            if not line:ax.set_title(['Время решателя T','Полное время W'][col],fontsize=12)
             for i,a in enumerate(group):
                 vals=np.array([speed(m,a,timer) for m in modes])
                 if line:vals*= (1 if gpu else 100)/resources[i]
@@ -312,26 +313,30 @@ for gpu in (False,True):
                        color=[blue,orange,green,slate][i])
             ax.set_xticks(range(4),list(modes))
             ax.grid(axis='y');ax.spines[['top','right']].set_visible(False)
-            ax.set_ylabel(('S / g' if gpu else 'Эффективность, %') if line else 'Ускорение')
+            ax.set_ylabel(('Ускорение на карту, S/g' if gpu else 'Эффективность, %') if line else 'Ускорение, S', fontsize=10)
             ax.set_ylim(0,([200,400][1-line] if gpu else [24,100][line]))
             if gpu and col==1:ax.set_ylim(0,[150,140][line])
             ax.yaxis.set_major_formatter(FuncFormatter(ticks))
     fig.legend(*aa[0,0].get_legend_handles_labels(),loc='upper center',frameon=False,ncol=len(group))
     save(fig,'gpu_speed' if gpu else 'cpu_speed')
 # Графики с исходной последовательной базой. Ускорители и CPU на разных осях.
-fig,aa=plt.subplots(1,4,figsize=(9.4,2.73),layout='constrained')
-for j,ax in enumerate(aa):
+fig,aa=plt.subplots(2,2,figsize=(8.5,4.35))
+fig.subplots_adjust(left=.065,right=.985,bottom=.08,top=.83,wspace=.19,hspace=.54)
+for j,ax in enumerate(aa.flat):
     vals=names[1:5] if j<2 else names[5:]
     for i,m in enumerate('AB'):
         z=[median(early['seq_'+('400' if m=='A' else '800')+'_1'])/med(m,a) for a in vals]
         if j==1:z=np.array(z)*100/np.array([20,160,20,160])
         if j==3:z=np.array(z)/np.array([1,2])
         ax.bar(np.arange(len(vals))+(i-.5)*.37,z,.34,label=labels[i],color=[blue,orange][i])
-    ax.set_xticks(range(len(vals)),vals,fontsize=9)
-    ax.set_title(['CPU, ускорение','CPU, эффективность, %','GPU, ускорение','GPU, S / g'][j],fontsize=9)
+    ax.set_xticks(range(len(vals)),vals,fontsize=10.5)
+    ax.set_title(['CPU · Ускорение','CPU · Эффективность, %','GPU · Ускорение','GPU · Ускорение на карту, S/g'][j],fontsize=11)
     ax.grid(axis='y');ax.spines[['top','right']].set_visible(False)
-    ax.set_ylim(0,[16,75,105,100][j]);ax.yaxis.set_major_formatter(FuncFormatter(ticks))
-aa[3].legend(loc='upper right',frameon=False,fontsize=8)
+    top=[16,80,100,100][j]
+    ax.set_ylim(0,top)
+    ax.set_yticks(np.linspace(0,top,5))
+    ax.yaxis.set_major_formatter(FuncFormatter(ticks))
+fig.legend(*aa[0,0].get_legend_handles_labels(),loc='upper center',frameon=False,ncol=2,fontsize=10.5)
 save(fig,'november')
 def canvas(h):
     fig,ax=plt.subplots(figsize=(8.5,h))

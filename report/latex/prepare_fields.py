@@ -1,5 +1,5 @@
 """Построение fields.npz по исходным полям на сетке 800×1200.
-python3 prepare_fields.py /путь/к/2stage
+python3 prepare_fields.py /путь/к/LARIONOV_614_VAR20
 """
 from pathlib import Path
 import sys
