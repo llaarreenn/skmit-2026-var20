@@ -1,7 +1,13 @@
-# Задание № 1. Вариант 20.
+# Задача Дирихле · OpenMP
 
-Ларионов Никита Сергеевич, группа 614.
+[Все реализации](https://github.com/llaarreenn/skmit-2026-var20/tree/main) · [Исходный код](openmp/solver_omp.cpp) · [Отчёт за этапы 1–3](https://github.com/llaarreenn/skmit-2026-var20/blob/main/report/report.pdf) · [Эксперименты](https://github.com/llaarreenn/skmit-2026-var20/tree/experiments)
 
-Seq, OpenMP, MPI и Hybrid (MPI+OpenMP).
+Для сборки нужен GCC с поддержкой OpenMP.
 
-[Отчёт (PDF)](report/report.pdf)
+~~~bash
+cd openmp
+make
+OMP_NUM_THREADS=4 ./solver_omp 80 80
+~~~
+
+Первые два аргумента задают число интервалов по каждой координате. Третьим аргументом можно указать имя CSV-файла для записи решения.
