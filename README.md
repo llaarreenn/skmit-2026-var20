@@ -1,7 +1,7 @@
-# Задание № 1. Вариант 20.
+# Задание № 1. Вариант 20
 
 Ларионов Никита Сергеевич, группа 614.
 
-Seq, OpenMP, MPI и Hybrid (MPI+OpenMP).
+Последовательная реализация находится в `seq/`.
 
-[Отчёт (PDF)](report/report.pdf)
+[Отчёт за этапы 1–3](report/report.pdf) · [Параллельные реализации](https://github.com/llaarreenn/skmit-2026-var20/tree/mpi-cuda)
