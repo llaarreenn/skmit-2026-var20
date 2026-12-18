@@ -1,7 +1,13 @@
-# Задание № 1. Вариант 20
+# Задача Дирихле · Последовательная версия
 
-Ларионов Никита Сергеевич, группа 614.
+[Все реализации](https://github.com/llaarreenn/skmit-2026-var20/tree/main) · [Исходный код](seq/solver_seq.cpp) · [Отчёт за этапы 1–3](https://github.com/llaarreenn/skmit-2026-var20/blob/main/report/report.pdf) · [Эксперименты](https://github.com/llaarreenn/skmit-2026-var20/tree/experiments)
 
-Последовательная реализация находится в `seq/`.
+Для сборки нужен компилятор C++11.
 
-[Отчёт за этапы 1–3](report/report.pdf) · [Параллельные реализации](https://github.com/llaarreenn/skmit-2026-var20/tree/mpi-cuda)
+~~~bash
+cd seq
+make
+./solver_seq 80 80
+~~~
+
+Первые два аргумента задают число интервалов по каждой координате. Третьим аргументом можно указать имя CSV-файла для записи решения.
